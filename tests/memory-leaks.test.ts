@@ -262,4 +262,54 @@ describe('Memory & resource leak prevention', () => {
     expect(emitter.listenerCount('heartbeat')).toBe(0);
     expect(emitter.listenerCount('printpacketprogress')).toBe(0);
   });
+
+  it('overrides font size via printing-section select and restores default via reset button', () => {
+    const configManager = new ConfigManager(createMemoryStorage());
+    const { createCanvas } = createFakeCanvasFactory();
+    const printer = new NiimbotPrinterController({ renderOptions: { createCanvas } });
+    const coordinator = new CheckInCoordinator({
+      eventId: 133676,
+      apiClient: {
+        fetchChapterId: vi.fn(async () => 1),
+        fetchAllAttendees: vi.fn(async () => []),
+        markCheckedIn: vi.fn(async () => undefined),
+      } as unknown as BevyApiClient,
+      configManager,
+      printer,
+    });
+
+    const ui = new CheckInDeskUi({ configManager, printer, coordinator });
+    ui.mount();
+
+    // Seed an active preview attendee
+    printer.renderPreview(
+      { id: 1, firstName: 'Adam', lastName: 'Jóźwiak' },
+      configManager.getEffectiveConfig(),
+    );
+    const autoFontPx = printer.getSnapshot().lastRendered?.fontSizePx;
+    expect(printer.getSnapshot().lastRendered?.fontSizeMode).toBe('auto');
+
+    const selectEl = document.getElementById('gdgqr-override-fontsize') as HTMLSelectElement;
+    const resetBtn = document.getElementById('gdgqr-reset-fontsize-btn') as HTMLButtonElement;
+    expect(resetBtn.disabled).toBe(true);
+
+    // Override to 28 px in the printing section
+    selectEl.value = '28';
+    selectEl.dispatchEvent(new Event('change'));
+
+    expect(resetBtn.disabled).toBe(false);
+    expect(printer.getSnapshot().lastRendered?.fontSizePx).toBe(28);
+    expect(printer.getSnapshot().lastRendered?.fontSizeMode).toBe('manual');
+    // Persistent default in settings is still 'auto'
+    expect(configManager.get().defaultFontSize).toBe('auto');
+
+    // Click reset button to go back to default font size
+    resetBtn.click();
+    expect(resetBtn.disabled).toBe(true);
+    expect(selectEl.value).toBe('auto');
+    expect(printer.getSnapshot().lastRendered?.fontSizeMode).toBe('auto');
+    expect(printer.getSnapshot().lastRendered?.fontSizePx).toBe(autoFontPx);
+
+    ui.unmount();
+  });
 });

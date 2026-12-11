@@ -1,11 +1,22 @@
 import type { PrintDirection } from '@mmote/niimbluelib';
-import { DEFAULT_CONFIG, type BadgePrinterConfig } from './config';
+import {
+  DEFAULT_CONFIG,
+  MIN_FONT_SIZE_PX,
+  sanitizeFontSizeOption,
+  type BadgePrinterConfig,
+  type FontSizeOption,
+} from './config';
 
 /** Niimbot B1 native thermal printhead resolution (203 dots per inch ≈ 8 px/mm). */
 export const NIIMBOT_B1_DPI = 203;
 /** Physical active dot count across the Niimbot B1 thermal printhead (~48 mm active area on 50 mm roll). */
 export const NIIMBOT_B1_MAX_PRINTHEAD_PX = 384;
 const MM_PER_INCH = 25.4;
+
+/** Minimum single-line-per-segment font size before allowing 3–4 line wrapping on very long compound names. */
+const SINGLE_LINE_KEEP_MIN_PX = 22;
+const LINE_HEIGHT_RATIO = 1.22;
+const MAX_AUTO_LINES = 4;
 
 export interface BadgeAttendee {
   id: number;
@@ -35,6 +46,7 @@ export interface LabelDimensionsPx {
 export interface TextLayoutResult {
   lines: string[];
   fontSizePx: number;
+  fontSizeMode: 'auto' | 'manual';
   lineHeightPx: number;
   maxTextWidthPx: number;
   safeHeightPx: number;
@@ -45,6 +57,7 @@ export interface RenderedBadge {
   dimensions: LabelDimensionsPx;
   lines: string[];
   fontSizePx: number;
+  fontSizeMode: 'auto' | 'manual';
   lineHeightPx: number;
 }
 
@@ -56,6 +69,11 @@ export interface RenderBadgeOptions {
 }
 
 const DEFAULT_FONT_FAMILY = "'Inter', 'Segoe UI', 'Roboto', 'Noto Sans', Arial, sans-serif";
+
+const SHARED_GRAPHEME_SEGMENTER: Intl.Segmenter | null =
+  typeof Intl !== 'undefined' && 'Segmenter' in Intl
+    ? new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+    : null;
 
 /**
  * Converts millimeters to integer pixels at the given printer DPI.
@@ -82,7 +100,6 @@ export function computeLabelDimensionsPx(
   const rawHeightPx = mmToPx(config.labelHeightMm, dpi);
 
   if (config.printDirection === 'left') {
-    // ImageEncoder rotates 'left' 90° clockwise: canvas.height maps to printhead cols, canvas.width maps to feed rows.
     const heightPx = Math.min(maxPrintheadPx, rawHeightPx);
     const widthPx = rawWidthPx;
     return {
@@ -96,7 +113,6 @@ export function computeLabelDimensionsPx(
     };
   }
 
-  // Default 'top': canvas.width maps directly across the 384-dot printhead, canvas.height feeds vertically.
   const widthPx = Math.min(maxPrintheadPx, rawWidthPx);
   const heightPx = rawHeightPx;
   return {
@@ -136,11 +152,6 @@ export function resolveAttendeeNameSegments(attendee: BadgeAttendee): string[] {
 
   return [`#${attendee.id}`];
 }
-
-const SHARED_GRAPHEME_SEGMENTER: Intl.Segmenter | null =
-  typeof Intl !== 'undefined' && 'Segmenter' in Intl
-    ? new Intl.Segmenter(undefined, { granularity: 'grapheme' })
-    : null;
 
 /**
  * Splits a string into user-perceived grapheme clusters so multi-codepoint
@@ -269,28 +280,143 @@ function truncateLineWithEllipsis(
   return ellipsis;
 }
 
+function capLinesWithEllipsis(
+  rawLines: string[],
+  maxLinesCount: number,
+  maxTextWidthPx: number,
+  measureWidth: (text: string) => number,
+): string[] {
+  const clamped = rawLines.slice(0, maxLinesCount);
+  if (rawLines.length > maxLinesCount) {
+    const overflowTail = rawLines.slice(maxLinesCount - 1).join(' ');
+    clamped[maxLinesCount - 1] = truncateLineWithEllipsis(
+      overflowTail,
+      maxTextWidthPx,
+      measureWidth,
+    );
+  }
+  return clamped;
+}
+
 /**
- * Computes optimal multi-line wrapping and largest legible font size that fits
- * within the safe printable bounds of the label without clipping diacritics.
+ * Computes an adaptive upper font-size bound based on name grapheme length
+ * so very short names (3–5 chars), medium names (7–11 chars), and longer names
+ * scale proportionally across the label before exact pixel fitting.
+ */
+export function computeLengthBasedFontCeilingPx(
+  segments: string[],
+  maxTextWidthPx: number,
+  safeHeightPx: number,
+): number {
+  const longestChars = Math.max(1, ...segments.map((s) => splitGraphemes(s).length));
+  const lineCount = Math.max(1, segments.length);
+
+  // Vertical ceiling so lines + diacritics fit comfortably inside safeHeightPx
+  const verticalMaxPx = Math.min(
+    68,
+    Math.floor(safeHeightPx / (lineCount * LINE_HEIGHT_RATIO)),
+  );
+
+  // Gentle character-count curve for short-to-medium names (1..7 chars) so 3-char names
+  // can use the full 68px ceiling while 6–7 char names already taper slightly if needed,
+  // and 8+ char names are bounded smoothly by both character geometry and pixel measurement.
+  const conservativeMinAdvanceRatio = 0.32; // narrow glyphs like 'i'/'l' still bounded cleanly
+  const horizontalMaxPx = Math.ceil(
+    maxTextWidthPx / Math.max(1, longestChars * conservativeMinAdvanceRatio),
+  );
+
+  return Math.max(MIN_FONT_SIZE_PX, Math.min(verticalMaxPx, horizontalMaxPx));
+}
+
+/**
+ * Computes optimal font size and line wrapping for an attendee's name:
+ * - When `fontSizeSetting === 'auto'`:
+ *   1. Phase 1 keeps First Name on line 1 and Surname on line 2, scaling font size with
+ *      1px precision based on name length down to 22px.
+ *   2. Phase 2 wraps very long compound/hyphenated names (e.g. 25+ chars) across 3–4 lines
+ *      so they print at a much more readable size instead of shrinking below 22px.
+ *   3. Phase 3 handles extreme 200+ char unbroken tokens at minimum font size with ellipsis.
+ * - When `fontSizeSetting` is an explicit pixel number:
+ *   Locks that exact pixel font size and wraps lines within `maxTextWidthPx`.
  */
 export function layoutBadgeText(
   segments: string[],
   widthPx: number,
   heightPx: number,
   measureAtFontSize: (text: string, fontSizePx: number) => number,
+  fontSizeSetting: FontSizeOption = 'auto',
 ): TextLayoutResult {
   const paddingX = Math.max(10, Math.round(widthPx * 0.055));
   const paddingY = Math.max(10, Math.round(heightPx * 0.09));
   const maxTextWidthPx = Math.max(40, widthPx - paddingX * 2);
   const safeHeightPx = Math.max(32, heightPx - paddingY * 2);
 
-  const minFontPx = 16;
-  const maxFontPx = Math.max(minFontPx, Math.min(68, Math.floor(safeHeightPx * 0.44)));
-  const maxLines = 4;
-  const lineHeightRatio = 1.22;
+  const normalizedOption = sanitizeFontSizeOption(fontSizeSetting, 'auto');
 
-  for (let fontSizePx = maxFontPx; fontSizePx >= minFontPx; fontSizePx -= 2) {
-    const isMinSize = fontSizePx <= minFontPx + 1;
+  // Manual fixed pixel font size override
+  if (normalizedOption !== 'auto') {
+    const manualFontPx = normalizedOption;
+    const measure = (text: string) => measureAtFontSize(text, manualFontPx);
+    const rawLines: string[] = [];
+    for (const seg of segments) {
+      const wrapped = wrapSegment(seg, maxTextWidthPx, measure, true) ?? [seg];
+      rawLines.push(...wrapped);
+    }
+
+    const lineHeightPx = Math.round(manualFontPx * LINE_HEIGHT_RATIO);
+    const maxFittingLines = Math.max(1, Math.floor(heightPx / lineHeightPx));
+    const lines = capLinesWithEllipsis(rawLines, maxFittingLines, maxTextWidthPx, measure);
+
+    return {
+      lines,
+      fontSizePx: manualFontPx,
+      fontSizeMode: 'manual',
+      lineHeightPx,
+      maxTextWidthPx,
+      safeHeightPx,
+    };
+  }
+
+  // Phase 1: Keep each logical segment (First Name / Surname) on its own single line,
+  // scaling font size smoothly by 1px based on name length & pixel width.
+  const singleLineCeilingPx = computeLengthBasedFontCeilingPx(
+    segments,
+    maxTextWidthPx,
+    safeHeightPx,
+  );
+  const singleLineFloorPx = Math.max(MIN_FONT_SIZE_PX, SINGLE_LINE_KEEP_MIN_PX);
+
+  if (segments.length <= MAX_AUTO_LINES) {
+    for (let fontSizePx = singleLineCeilingPx; fontSizePx >= singleLineFloorPx; fontSizePx -= 1) {
+      const lineHeightPx = Math.round(fontSizePx * LINE_HEIGHT_RATIO);
+      if (segments.length * lineHeightPx > safeHeightPx) {
+        continue;
+      }
+      const allFitUnbroken = segments.every(
+        (seg) => measureAtFontSize(seg, fontSizePx) <= maxTextWidthPx,
+      );
+      if (allFitUnbroken) {
+        return {
+          lines: [...segments],
+          fontSizePx,
+          fontSizeMode: 'auto',
+          lineHeightPx,
+          maxTextWidthPx,
+          safeHeightPx,
+        };
+      }
+    }
+  }
+
+  // Phase 2: Very long compound/hyphenated names that would shrink below 22px on 2 lines
+  // wrap across up to 4 lines for higher legibility.
+  const multiLineCeilingPx = Math.max(
+    MIN_FONT_SIZE_PX,
+    Math.min(68, Math.floor(safeHeightPx * 0.44)),
+  );
+
+  for (let fontSizePx = multiLineCeilingPx; fontSizePx >= MIN_FONT_SIZE_PX; fontSizePx -= 1) {
+    const isMinSize = fontSizePx === MIN_FONT_SIZE_PX;
     const measure = (text: string) => measureAtFontSize(text, fontSizePx);
     const allLines: string[] = [];
     let fitsAllSegments = true;
@@ -306,13 +432,14 @@ export function layoutBadgeText(
 
     if (!fitsAllSegments) continue;
 
-    const lineHeightPx = Math.round(fontSizePx * lineHeightRatio);
+    const lineHeightPx = Math.round(fontSizePx * LINE_HEIGHT_RATIO);
     const totalHeightPx = allLines.length * lineHeightPx;
 
-    if (allLines.length <= maxLines && totalHeightPx <= safeHeightPx) {
+    if (allLines.length <= MAX_AUTO_LINES && totalHeightPx <= safeHeightPx) {
       return {
         lines: allLines,
         fontSizePx,
+        fontSizeMode: 'auto',
         lineHeightPx,
         maxTextWidthPx,
         safeHeightPx,
@@ -320,8 +447,8 @@ export function layoutBadgeText(
     }
   }
 
-  // Extreme fallback at minimum font size: cap to maxLines and ellipsize final line cleanly.
-  const fallbackFontPx = minFontPx;
+  // Phase 3: Extreme fallback at minimum font size — cap to MAX_AUTO_LINES and ellipsize cleanly.
+  const fallbackFontPx = MIN_FONT_SIZE_PX;
   const fallbackMeasure = (text: string) => measureAtFontSize(text, fallbackFontPx);
   const rawLines: string[] = [];
   for (const seg of segments) {
@@ -329,21 +456,22 @@ export function layoutBadgeText(
     rawLines.push(...wrapped);
   }
 
-  const lineHeightPx = Math.round(fallbackFontPx * lineHeightRatio);
-  const maxFittingLines = Math.max(1, Math.min(maxLines, Math.floor(safeHeightPx / lineHeightPx)));
-  const clampedLines = rawLines.slice(0, maxFittingLines);
-  if (rawLines.length > maxFittingLines) {
-    const overflowTail = rawLines.slice(maxFittingLines - 1).join(' ');
-    clampedLines[maxFittingLines - 1] = truncateLineWithEllipsis(
-      overflowTail,
-      maxTextWidthPx,
-      fallbackMeasure,
-    );
-  }
+  const lineHeightPx = Math.round(fallbackFontPx * LINE_HEIGHT_RATIO);
+  const maxFittingLines = Math.max(
+    1,
+    Math.min(MAX_AUTO_LINES, Math.floor(safeHeightPx / lineHeightPx)),
+  );
+  const clampedLines = capLinesWithEllipsis(
+    rawLines,
+    maxFittingLines,
+    maxTextWidthPx,
+    fallbackMeasure,
+  );
 
   return {
     lines: clampedLines,
     fontSizePx: fallbackFontPx,
+    fontSizeMode: 'auto',
     lineHeightPx,
     maxTextWidthPx,
     safeHeightPx,
@@ -363,7 +491,6 @@ export function applyMonochromeThreshold(
 ): void {
   for (let i = 0; i < rgba.length; i += 4) {
     const alpha = rgba[i + 3] / 255;
-    // Composite over white background first
     const r = rgba[i] * alpha + 255 * (1 - alpha);
     const g = rgba[i + 1] * alpha + 255 * (1 - alpha);
     const b = rgba[i + 2] * alpha + 255 * (1 - alpha);
@@ -380,16 +507,20 @@ function buildFontSpec(fontSizePx: number, fontFamily: string): string {
   return `700 ${fontSizePx}px ${fontFamily}`;
 }
 
+export type BadgeRenderConfig = Pick<
+  BadgePrinterConfig,
+  'labelWidthMm' | 'labelHeightMm' | 'printDirection' | 'threshold'
+> & {
+  defaultFontSize?: FontSizeOption;
+};
+
 /**
  * Renders an attendee's name and surname onto a 1-bit monochrome HTMLCanvasElement
  * sized for the configured Niimbot B1 label (default: 50x30 mm -> 384x240 px @ 203 DPI).
  */
 export function renderBadgeLabel(
   attendee: BadgeAttendee,
-  config: Pick<
-    BadgePrinterConfig,
-    'labelWidthMm' | 'labelHeightMm' | 'printDirection' | 'threshold'
-  > = DEFAULT_CONFIG,
+  config: BadgeRenderConfig = DEFAULT_CONFIG,
   options: RenderBadgeOptions = {},
 ): RenderedBadge {
   const dpi = options.dpi ?? NIIMBOT_B1_DPI;
@@ -418,6 +549,7 @@ export function renderBadgeLabel(
       ctx.font = buildFontSpec(fontSizePx, fontFamily);
       return ctx.measureText(text).width;
     },
+    config.defaultFontSize ?? 'auto',
   );
 
   // 1. Solid pure-white background (0xffffff)
@@ -449,6 +581,7 @@ export function renderBadgeLabel(
     dimensions,
     lines: layout.lines,
     fontSizePx: layout.fontSizePx,
+    fontSizeMode: layout.fontSizeMode,
     lineHeightPx: layout.lineHeightPx,
   };
 }

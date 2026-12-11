@@ -2,6 +2,16 @@ import { LabelType, type PrintDirection } from '@mmote/niimbluelib';
 
 export type PrinterTransport = 'serial' | 'bluetooth';
 
+/** `'auto'` scales dynamically based on name length; a number locks a specific font size in px. */
+export type FontSizeOption = 'auto' | number;
+
+export const FONT_SIZE_PRESETS_PX: readonly number[] = Object.freeze([
+  20, 24, 28, 32, 36, 40, 44, 48, 56, 64, 72,
+]);
+
+export const MIN_FONT_SIZE_PX = 14;
+export const MAX_FONT_SIZE_PX = 96;
+
 export interface BadgePrinterConfig {
   /** Connection transport: 'serial' (Web Serial USB, recommended for event desks) or 'bluetooth' fallback. */
   transport: PrinterTransport;
@@ -17,6 +27,8 @@ export interface BadgePrinterConfig {
   labelType: LabelType;
   /** Luminance threshold (32..240) for crisp 1-bit monochrome thermal binarization. */
   threshold: number;
+  /** Default badge font size: 'auto' (calculated from name length) or fixed size in pixels. */
+  defaultFontSize: FontSizeOption;
   /** Automatically print badge immediately upon successful Bevy check-in. */
   autoPrint: boolean;
   /** Dry-run mode: render 50x30 mm preview canvas without sending packets to physical printer. */
@@ -48,6 +60,7 @@ export const DEFAULT_CONFIG: Readonly<BadgePrinterConfig> = Object.freeze({
   density: 3,
   labelType: LabelType.WithGaps,
   threshold: 160,
+  defaultFontSize: 'auto',
   autoPrint: true,
   dryRun: false,
   cooldownMs: 4000,
@@ -70,10 +83,29 @@ function clampInt(value: unknown, min: number, max: number, fallback: number): n
   return Math.round(clampNumber(value, min, max, fallback));
 }
 
+export function sanitizeFontSizeOption(
+  value: unknown,
+  fallback: FontSizeOption = DEFAULT_CONFIG.defaultFontSize,
+): FontSizeOption {
+  if (value === 'auto') {
+    return 'auto';
+  }
+  if (value === undefined || value === null || value === '') {
+    return fallback;
+  }
+  const num = typeof value === 'number' ? value : Number(value);
+  if (!Number.isFinite(num)) {
+    return fallback;
+  }
+  return Math.round(Math.min(MAX_FONT_SIZE_PX, Math.max(MIN_FONT_SIZE_PX, num)));
+}
+
 /**
  * Validates and clamps partial user input into a safe BadgePrinterConfig.
  */
-export function sanitizeConfig(raw: Partial<Record<keyof BadgePrinterConfig, unknown>> | null | undefined): BadgePrinterConfig {
+export function sanitizeConfig(
+  raw: Partial<Record<keyof BadgePrinterConfig, unknown>> | null | undefined,
+): BadgePrinterConfig {
   const src = raw ?? {};
   const transport: PrinterTransport = src.transport === 'bluetooth' ? 'bluetooth' : 'serial';
   const printDirection: PrintDirection = src.printDirection === 'left' ? 'left' : 'top';
@@ -90,6 +122,7 @@ export function sanitizeConfig(raw: Partial<Record<keyof BadgePrinterConfig, unk
     density: clampInt(src.density, 1, 5, DEFAULT_CONFIG.density),
     labelType,
     threshold: clampInt(src.threshold, 32, 240, DEFAULT_CONFIG.threshold),
+    defaultFontSize: sanitizeFontSizeOption(src.defaultFontSize, DEFAULT_CONFIG.defaultFontSize),
     autoPrint: typeof src.autoPrint === 'boolean' ? src.autoPrint : DEFAULT_CONFIG.autoPrint,
     dryRun: typeof src.dryRun === 'boolean' ? src.dryRun : DEFAULT_CONFIG.dryRun,
     cooldownMs: clampInt(src.cooldownMs, 500, 30_000, DEFAULT_CONFIG.cooldownMs),
@@ -148,6 +181,8 @@ export function createDefaultStorage(): KeyValueStorage {
 
 export class ConfigManager {
   private current: BadgePrinterConfig;
+  /** Transient printing-panel font size override; null means use `current.defaultFontSize`. */
+  private fontSizeOverride: FontSizeOption | null = null;
   private readonly storage: KeyValueStorage;
   private readonly listeners = new Set<(config: BadgePrinterConfig) => void>();
 
@@ -157,18 +192,72 @@ export class ConfigManager {
     this.current = sanitizeConfig(saved);
   }
 
+  /** Returns the persistent configuration saved in Tampermonkey storage. */
   get(): BadgePrinterConfig {
     return { ...this.current };
   }
 
+  /** Returns the active configuration for rendering/printing, applying any temporary font-size override. */
+  getEffectiveConfig(): BadgePrinterConfig {
+    if (this.fontSizeOverride === null) {
+      return { ...this.current };
+    }
+    return {
+      ...this.current,
+      defaultFontSize: this.fontSizeOverride,
+    };
+  }
+
+  getFontSizeOverride(): FontSizeOption | null {
+    return this.fontSizeOverride;
+  }
+
+  hasFontSizeOverride(): boolean {
+    return (
+      this.fontSizeOverride !== null &&
+      this.fontSizeOverride !== this.current.defaultFontSize
+    );
+  }
+
+  /** Sets a temporary runtime font-size override in the printing section without overwriting saved settings. */
+  setFontSizeOverride(override: FontSizeOption | null): void {
+    const normalized =
+      override === null ? null : sanitizeFontSizeOption(override, this.current.defaultFontSize);
+    const nextOverride = normalized === this.current.defaultFontSize ? null : normalized;
+    if (this.fontSizeOverride === nextOverride) {
+      return;
+    }
+    this.fontSizeOverride = nextOverride;
+    this.notifyListeners();
+  }
+
+  /** Clears any temporary font-size override back to `defaultFontSize` from settings. */
+  resetFontSizeOverride(): void {
+    this.setFontSizeOverride(null);
+  }
+
   update(patch: Partial<BadgePrinterConfig>): BadgePrinterConfig {
+    const defaultFontChanged =
+      patch.defaultFontSize !== undefined &&
+      sanitizeFontSizeOption(patch.defaultFontSize, this.current.defaultFontSize) !==
+        this.current.defaultFontSize;
+
     this.current = sanitizeConfig({ ...this.current, ...patch });
     this.storage.setValue(CONFIG_STORAGE_KEY, this.current);
+
+    if (defaultFontChanged || this.fontSizeOverride === this.current.defaultFontSize) {
+      this.fontSizeOverride = null;
+    }
+
+    this.notifyListeners();
+    return this.get();
+  }
+
+  private notifyListeners(): void {
     const snapshot = this.get();
     for (const listener of this.listeners) {
       listener(snapshot);
     }
-    return snapshot;
   }
 
   subscribe(listener: (config: BadgePrinterConfig) => void): () => void {

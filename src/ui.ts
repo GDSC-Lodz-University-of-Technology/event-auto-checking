@@ -2,8 +2,11 @@ import { LabelType, type PrintDirection } from '@mmote/niimbluelib';
 import jsQR from 'jsqr';
 import {
   DEFAULT_CONFIG,
+  FONT_SIZE_PRESETS_PX,
+  sanitizeFontSizeOption,
   type BadgePrinterConfig,
   type ConfigManager,
+  type FontSizeOption,
   type PrinterTransport,
 } from './config';
 import { formatAttendeeDisplayName, type CheckInCoordinator, type ScanOutcome } from './checkin';
@@ -225,6 +228,17 @@ const UI_STYLES = `
     border-radius: 8px;
   }
 
+  #gdgqr-fontsize-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    background: rgba(15, 23, 42, 0.55);
+    border: 1px solid rgba(148, 163, 184, 0.22);
+    padding: 8px 10px;
+    border-radius: 8px;
+  }
+
   #gdgqr-test-box {
     border-top: 1px solid rgba(148, 163, 184, 0.2);
     padding-top: 12px;
@@ -335,6 +349,8 @@ export class CheckInDeskUi {
   private previewCanvasEl!: HTMLCanvasElement;
   private previewEmptyEl!: HTMLDivElement;
   private previewMetaEl!: HTMLDivElement;
+  private overrideFontSizeSelect!: HTMLSelectElement;
+  private resetFontSizeBtn!: HTMLButtonElement;
   private testFirstInput!: HTMLInputElement;
   private testLastInput!: HTMLInputElement;
   private settingsBackdropEl!: HTMLDivElement;
@@ -520,6 +536,16 @@ export class CheckInDeskUi {
           </div>
           <div id="gdgqr-preview-meta">Oczekiwanie na pierwszego uczestnika…</div>
 
+          <div id="gdgqr-fontsize-bar">
+            <label for="gdgqr-override-fontsize" style="font-size:12px;font-weight:600;color:#cbd5e1;white-space:nowrap">
+              🔤 Rozmiar czcionki:
+            </label>
+            <select id="gdgqr-override-fontsize" class="gdgqr-select" style="flex:1;min-width:155px"></select>
+            <button type="button" class="gdgqr-btn" id="gdgqr-reset-fontsize-btn" disabled title="Przywróć domyślny rozmiar czcionki z ustawień">
+              ↺ Domyślny
+            </button>
+          </div>
+
           <div id="gdgqr-test-box">
             <div style="font-size:12px;font-weight:600;color:#cbd5e1">🧪 Szybki test / podgląd bez skanowania QR:</div>
             <div class="gdgqr-chip-row">
@@ -553,6 +579,8 @@ export class CheckInDeskUi {
     this.previewCanvasEl = this.overlayEl.querySelector('#gdgqr-preview-canvas')!;
     this.previewEmptyEl = this.overlayEl.querySelector('#gdgqr-preview-empty')!;
     this.previewMetaEl = this.overlayEl.querySelector('#gdgqr-preview-meta')!;
+    this.overrideFontSizeSelect = this.overlayEl.querySelector('#gdgqr-override-fontsize')!;
+    this.resetFontSizeBtn = this.overlayEl.querySelector('#gdgqr-reset-fontsize-btn')!;
     this.testFirstInput = this.overlayEl.querySelector('#gdgqr-test-first')!;
     this.testLastInput = this.overlayEl.querySelector('#gdgqr-test-last')!;
 
@@ -564,6 +592,23 @@ export class CheckInDeskUi {
     });
     this.overlayEl.querySelector('#gdgqr-settings-btn')!.addEventListener('click', () => this.openSettings());
     this.overlayEl.querySelector('#gdgqr-close-btn')!.addEventListener('click', () => this.closeScanner());
+
+    this.overrideFontSizeSelect.addEventListener('change', () => {
+      const selected = sanitizeFontSizeOption(this.overrideFontSizeSelect.value);
+      this.configManager.setFontSizeOverride(selected);
+      const lastAttendee = this.printer.getSnapshot().lastAttendee;
+      if (lastAttendee) {
+        this.printer.renderPreview(lastAttendee, this.configManager.getEffectiveConfig());
+      }
+    });
+
+    this.resetFontSizeBtn.addEventListener('click', () => {
+      this.configManager.resetFontSizeOverride();
+      const lastAttendee = this.printer.getSnapshot().lastAttendee;
+      if (lastAttendee) {
+        this.printer.renderPreview(lastAttendee, this.configManager.getEffectiveConfig());
+      }
+    });
 
     this.overlayEl.querySelectorAll<HTMLButtonElement>('.gdgqr-chip').forEach((chip) => {
       chip.addEventListener('click', () => {
@@ -636,6 +681,12 @@ export class CheckInDeskUi {
           </div>
         </div>
 
+        <div class="gdgqr-field">
+          <label for="gdgqr-cfg-fontsize">Domyślny rozmiar czcionki na etykiecie</label>
+          <select id="gdgqr-cfg-fontsize" class="gdgqr-select"></select>
+          <small>„Auto” automatycznie dobiera rozmiar czcionki do długości imienia i nazwiska uczestnika. Możesz go tymczasowo nadpisać w sekcji druku.</small>
+        </div>
+
         <div class="gdgqr-input-row">
           <div class="gdgqr-field">
             <label for="gdgqr-cfg-paper">Typ papieru (B1)</label>
@@ -674,6 +725,11 @@ export class CheckInDeskUi {
 
     document.body.appendChild(this.settingsBackdropEl);
 
+    const cfgFontSelect = this.settingsBackdropEl.querySelector(
+      '#gdgqr-cfg-fontsize',
+    ) as HTMLSelectElement;
+    this.populateFontSizeOptions(cfgFontSelect, DEFAULT_CONFIG.defaultFontSize);
+
     this.settingsBackdropEl.addEventListener('click', (e) => {
       if (e.target === this.settingsBackdropEl) this.closeSettings();
     });
@@ -699,6 +755,37 @@ export class CheckInDeskUi {
     });
   }
 
+  private populateFontSizeOptions(
+    selectEl: HTMLSelectElement,
+    selectedValue: FontSizeOption,
+    markDefaultValue?: FontSizeOption,
+  ): void {
+    const values: FontSizeOption[] = ['auto', ...FONT_SIZE_PRESETS_PX];
+    if (typeof selectedValue === 'number' && !FONT_SIZE_PRESETS_PX.includes(selectedValue)) {
+      values.push(selectedValue);
+    }
+    if (
+      typeof markDefaultValue === 'number' &&
+      !values.includes(markDefaultValue)
+    ) {
+      values.push(markDefaultValue);
+    }
+
+    selectEl.innerHTML = '';
+    for (const val of values) {
+      const opt = document.createElement('option');
+      opt.value = String(val);
+      const baseLabel =
+        val === 'auto' ? 'Auto (wg długości imienia i nazwiska)' : `${val} px`;
+      const isDefault = markDefaultValue !== undefined && val === markDefaultValue;
+      opt.textContent = isDefault ? `${baseLabel} — domyślny` : baseLabel;
+      if (val === selectedValue) {
+        opt.selected = true;
+      }
+      selectEl.appendChild(opt);
+    }
+  }
+
   private populateSettingsForm(cfg: BadgePrinterConfig): void {
     (this.settingsBackdropEl.querySelector('#gdgqr-cfg-transport') as HTMLSelectElement).value =
       cfg.transport;
@@ -712,6 +799,10 @@ export class CheckInDeskUi {
       cfg.printDirection;
     (this.settingsBackdropEl.querySelector('#gdgqr-cfg-density') as HTMLInputElement).value =
       String(cfg.density);
+    this.populateFontSizeOptions(
+      this.settingsBackdropEl.querySelector('#gdgqr-cfg-fontsize') as HTMLSelectElement,
+      cfg.defaultFontSize,
+    );
     (this.settingsBackdropEl.querySelector('#gdgqr-cfg-paper') as HTMLSelectElement).value = String(
       cfg.labelType,
     );
@@ -739,6 +830,9 @@ export class CheckInDeskUi {
     const density = Number(
       (this.settingsBackdropEl.querySelector('#gdgqr-cfg-density') as HTMLInputElement).value,
     );
+    const defaultFontSize = sanitizeFontSizeOption(
+      (this.settingsBackdropEl.querySelector('#gdgqr-cfg-fontsize') as HTMLSelectElement).value,
+    );
     const labelType = Number(
       (this.settingsBackdropEl.querySelector('#gdgqr-cfg-paper') as HTMLSelectElement).value,
     ) as LabelType;
@@ -752,12 +846,13 @@ export class CheckInDeskUi {
       this.settingsBackdropEl.querySelector('#gdgqr-cfg-dryrun') as HTMLInputElement
     ).checked;
 
-    const updated = this.configManager.update({
+    this.configManager.update({
       transport,
       labelWidthMm,
       labelHeightMm,
       printDirection,
       density,
+      defaultFontSize,
       labelType,
       threshold,
       autoPrint,
@@ -767,7 +862,7 @@ export class CheckInDeskUi {
     // Re-render live preview immediately if an attendee is already loaded
     const lastAttendee = this.printer.getSnapshot().lastAttendee;
     if (lastAttendee) {
-      this.printer.renderPreview(lastAttendee, updated);
+      this.printer.renderPreview(lastAttendee, this.configManager.getEffectiveConfig());
     }
   }
 
@@ -789,6 +884,19 @@ export class CheckInDeskUi {
     if (this.dryRunBtn) {
       this.dryRunBtn.textContent = cfg.dryRun ? '🧪 Dry-Run: WŁĄCZONY' : '🧪 Dry-Run: wył.';
       this.dryRunBtn.classList.toggle('dryrun-on', cfg.dryRun);
+    }
+
+    if (this.overrideFontSizeSelect) {
+      const effectiveFont = this.configManager.getEffectiveConfig().defaultFontSize;
+      this.populateFontSizeOptions(
+        this.overrideFontSizeSelect,
+        effectiveFont,
+        cfg.defaultFontSize,
+      );
+    }
+
+    if (this.resetFontSizeBtn) {
+      this.resetFontSizeBtn.disabled = !this.configManager.hasFontSizeOverride();
     }
 
     this.syncPrinterState(this.printer.getSnapshot());
@@ -861,7 +969,11 @@ export class CheckInDeskUi {
     }
 
     if (snap.lastRendered && snap.lastAttendee) {
-      this.paintPreviewCanvas(snap.lastAttendee, snap.lastRendered, cfg);
+      this.paintPreviewCanvas(
+        snap.lastAttendee,
+        snap.lastRendered,
+        this.configManager.getEffectiveConfig(),
+      );
     }
   }
 
@@ -870,7 +982,7 @@ export class CheckInDeskUi {
     rendered: RenderedBadge,
     cfg: BadgePrinterConfig,
   ): void {
-    const { canvas, dimensions, fontSizePx, lines } = rendered;
+    const { canvas, dimensions, fontSizePx, fontSizeMode, lines } = rendered;
     this.previewCanvasEl.width = canvas.width;
     this.previewCanvasEl.height = canvas.height;
     const ctx = this.previewCanvasEl.getContext('2d');
@@ -881,10 +993,11 @@ export class CheckInDeskUi {
     this.previewEmptyEl.style.display = 'none';
 
     const who = formatAttendeeDisplayName(attendee);
+    const modeLabel = fontSizeMode === 'auto' ? 'auto wg długości' : 'ręczny rozmiar';
     this.previewMetaEl.textContent =
       `Uczestnik: ${who} · Rozmiar: ${dimensions.widthMm}×${dimensions.heightMm} mm ` +
       `(${dimensions.widthPx}×${dimensions.heightPx} px @ 203 DPI, głowica: ${dimensions.printheadColsPx} px) · ` +
-      `Czcionka: ${fontSizePx}px (${lines.length} ${lines.length === 1 ? 'linia' : 'linie'})` +
+      `Czcionka: ${fontSizePx}px (${modeLabel}, ${lines.length} ${lines.length === 1 ? 'linia' : 'linie'})` +
       (cfg.dryRun ? ' · [TRYB DRY-RUN]' : '');
   }
 
@@ -910,7 +1023,7 @@ export class CheckInDeskUi {
   }
 
   private async handleManualReprint(): Promise<void> {
-    const cfg = this.configManager.get();
+    const cfg = this.configManager.getEffectiveConfig();
     try {
       const res = await this.printer.reprintLast(cfg);
       const who = formatAttendeeDisplayName(res.attendee);
@@ -937,7 +1050,7 @@ export class CheckInDeskUi {
 
   private handleTestPreview(): void {
     const attendee = this.buildTestAttendee();
-    const cfg = this.configManager.get();
+    const cfg = this.configManager.getEffectiveConfig();
     this.printer.renderPreview(attendee, cfg);
     this.setStatus(
       `🧪 Wygenerowano podgląd 1-bit (${cfg.labelWidthMm}×${cfg.labelHeightMm} mm): ${formatAttendeeDisplayName(attendee)}`,
@@ -947,7 +1060,7 @@ export class CheckInDeskUi {
 
   private async handleTestPrint(): Promise<void> {
     const attendee = this.buildTestAttendee();
-    const cfg = this.configManager.get();
+    const cfg = this.configManager.getEffectiveConfig();
     try {
       const res = await this.printer.printAttendeeBadge(attendee, cfg);
       const who = formatAttendeeDisplayName(attendee);

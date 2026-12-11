@@ -129,6 +129,7 @@ Click **`⚙️ Ustawienia etykiety`** (stored persistently via Tampermonkey `GM
 | **Width × Height (mm)** | `50` × `30` mm | Quick presets for `50×30`, `40×30`, `50×50`, `40×20`, `30×20` mm; custom `15–100` mm |
 | **Print Direction** | `top` | Native B1 feed orientation. Use `left` to rotate 90° clockwise |
 | **Print Density** | `3` | Range `1–5` (`3` is Niimbot B1 hardware default; use `4–5` for darker text) |
+| **Default Font Size** | `auto` | Dynamically calculates font size based on name length (`Imię` line 1, `Nazwisko` line 2, wrapping to 3–4 lines for extra-long names), or locks a default `px` preset (`20–72 px`). Can also be temporarily overridden in the printing section via **`🔤 Rozmiar czcionki`** and reset with **`↺ Domyślny`** |
 | **Paper Type** | `WithGaps` (`1`) | Standard die-cut stickers. Also supports `Black` (`2`), `Transparent` (`5`), `Continuous` (`3`) |
 | **1-Bit Threshold** | `160` | Range `32–240`. Converts anti-aliased Canvas glyphs into crisp 1-bit thermal dots |
 | **Auto-Print** | `true` | Automatically prints upon successful Bevy check-in |

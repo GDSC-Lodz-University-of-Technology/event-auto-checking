@@ -302,7 +302,7 @@ export class CheckInCoordinator {
       return { status: 'ignored-empty' };
     }
 
-    const config = this.configManager.get();
+    const config = this.configManager.getEffectiveConfig();
     const timestamp = this.now();
     const previousSeen = this.lastSeenCodeAt.get(code);
 

@@ -31,8 +31,38 @@ describe('ConfigManager & sanitizeConfig', () => {
     expect(cfg.labelHeightMm).toBe(30);
     expect(cfg.printDirection).toBe('top');
     expect(cfg.density).toBe(3);
+    expect(cfg.defaultFontSize).toBe('auto');
     expect(cfg.labelType).toBe(LabelType.WithGaps);
     expect(cfg.dryRun).toBe(false);
+  });
+
+  it('supports runtime fontSizeOverride without overwriting persistent defaultFontSize, and resets cleanly', () => {
+    const storage = createMemoryStorage();
+    const manager = new ConfigManager(storage);
+
+    expect(manager.get().defaultFontSize).toBe('auto');
+    expect(manager.hasFontSizeOverride()).toBe(false);
+
+    // Temporary override in printing section
+    manager.setFontSizeOverride(36);
+    expect(manager.hasFontSizeOverride()).toBe(true);
+    expect(manager.getEffectiveConfig().defaultFontSize).toBe(36);
+    // Persistent config in storage remains 'auto'
+    expect(manager.get().defaultFontSize).toBe('auto');
+    expect(new ConfigManager(storage).get().defaultFontSize).toBe('auto');
+
+    // Reset button restores default
+    manager.resetFontSizeOverride();
+    expect(manager.hasFontSizeOverride()).toBe(false);
+    expect(manager.getEffectiveConfig().defaultFontSize).toBe('auto');
+
+    // Updating persistent defaultFontSize in settings persists and clears stale overrides
+    manager.setFontSizeOverride(28);
+    manager.update({ defaultFontSize: 44 });
+    expect(manager.get().defaultFontSize).toBe(44);
+    expect(manager.hasFontSizeOverride()).toBe(false);
+    expect(manager.getEffectiveConfig().defaultFontSize).toBe(44);
+    expect(new ConfigManager(storage).get().defaultFontSize).toBe(44);
   });
 
   it('persists updates and clamps out-of-range values to safe B1 limits', () => {
@@ -163,6 +193,79 @@ describe('computeLabelDimensionsPx & renderBadgeLabel', () => {
     expect(veryLongWordBadge.lines).toEqual(['Grzegorz', 'Brzęczyszczykiewicz']);
   });
 
+  it('dynamically scales font size monotonically based on attendee name length while keeping 2 lines', () => {
+    const { createCanvas } = createFakeCanvasFactory();
+
+    const short5 = renderBadgeLabel(
+      { id: 10, firstName: 'Adam', lastName: 'Szkup' }, // max 5 chars
+      DEFAULT_CONFIG,
+      { createCanvas },
+    );
+    const medium10 = renderBadgeLabel(
+      { id: 11, firstName: 'Andrei', lastName: 'Nalichayeu' }, // max 10 chars
+      DEFAULT_CONFIG,
+      { createCanvas },
+    );
+    const long14 = renderBadgeLabel(
+      { id: 12, firstName: 'Przemysław', lastName: 'Świętochowski' }, // max 13 chars
+      DEFAULT_CONFIG,
+      { createCanvas },
+    );
+    const veryLong19 = renderBadgeLabel(
+      { id: 13, firstName: 'Grzegorz', lastName: 'Brzęczyszczykiewicz' }, // max 19 chars
+      DEFAULT_CONFIG,
+      { createCanvas },
+    );
+
+    expect(short5.fontSizeMode).toBe('auto');
+    expect(short5.lines).toHaveLength(2);
+    expect(medium10.lines).toHaveLength(2);
+    expect(long14.lines).toHaveLength(2);
+    expect(veryLong19.lines).toHaveLength(2);
+
+    expect(short5.fontSizePx).toBeGreaterThan(medium10.fontSizePx);
+    expect(medium10.fontSizePx).toBeGreaterThan(long14.fontSizePx);
+    expect(long14.fontSizePx).toBeGreaterThan(veryLong19.fontSizePx);
+  });
+
+  it('wraps extra-long compound/hyphenated names (30+ chars) to 3–4 lines instead of shrinking below 22px', () => {
+    const { createCanvas } = createFakeCanvasFactory();
+
+    const compound = renderBadgeLabel(
+      {
+        id: 14,
+        firstName: 'Aleksandra Katarzyna',
+        lastName: 'Kowalska-Nowakowska-Wiśniewska',
+      },
+      DEFAULT_CONFIG,
+      { createCanvas },
+    );
+
+    expect(compound.lines.length).toBeGreaterThanOrEqual(3);
+    expect(compound.lines.length).toBeLessThanOrEqual(4);
+    expect(compound.fontSizePx).toBeGreaterThanOrEqual(22);
+  });
+
+  it('honors manual pixel font-size override and wraps safely within label width', () => {
+    const { createCanvas } = createFakeCanvasFactory();
+
+    const manual32 = renderBadgeLabel(
+      { id: 15, firstName: 'Adam', lastName: 'Jóźwiak' },
+      { ...DEFAULT_CONFIG, defaultFontSize: 32 },
+      { createCanvas },
+    );
+    const manual56 = renderBadgeLabel(
+      { id: 15, firstName: 'Adam', lastName: 'Jóźwiak' },
+      { ...DEFAULT_CONFIG, defaultFontSize: 56 },
+      { createCanvas },
+    );
+
+    expect(manual32.fontSizeMode).toBe('manual');
+    expect(manual32.fontSizePx).toBe(32);
+    expect(manual56.fontSizeMode).toBe('manual');
+    expect(manual56.fontSizePx).toBe(56);
+  });
+
   it('handles extreme 200+ character unbroken strings gracefully with ellipsis capping', () => {
     const { createCanvas } = createFakeCanvasFactory();
 
@@ -177,7 +280,7 @@ describe('computeLabelDimensionsPx & renderBadgeLabel', () => {
     );
 
     expect(extreme.lines.length).toBe(4);
-    expect(extreme.fontSizePx).toBe(16);
+    expect(extreme.fontSizePx).toBe(14);
     expect(extreme.lines[extreme.lines.length - 1].endsWith('…')).toBe(true);
   });
 

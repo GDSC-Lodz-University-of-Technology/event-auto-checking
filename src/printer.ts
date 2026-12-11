@@ -220,8 +220,10 @@ export class NiimbotPrinterController {
     this.lastError = null;
     this.emitChange();
 
+    let candidateClient: NiimbotAbstractClient | null = null;
     try {
       const { client, connect } = await this.createClient(transport);
+      candidateClient = client;
       this.attachClientListeners(client);
 
       const info = await connect();
@@ -244,6 +246,10 @@ export class NiimbotPrinterController {
       this.emitChange();
       return true;
     } catch (err) {
+      if (candidateClient) {
+        this.teardownClient(candidateClient);
+        await candidateClient.disconnect().catch(() => undefined);
+      }
       this.client = null;
       this.deviceName = null;
       this.batteryPercent = null;
@@ -264,6 +270,18 @@ export class NiimbotPrinterController {
     }
   }
 
+  private teardownClient(client: NiimbotAbstractClient): void {
+    try {
+      client.stopHeartbeat();
+    } catch {
+      // Ignore heartbeat stop errors
+    }
+    const maybeRemovable = client as unknown as { removeAllListeners?: () => void };
+    if (typeof maybeRemovable.removeAllListeners === 'function') {
+      maybeRemovable.removeAllListeners();
+    }
+  }
+
   /**
    * Cleanly disconnects from the active Niimbot B1 printer.
    */
@@ -271,8 +289,8 @@ export class NiimbotPrinterController {
     const active = this.client;
     this.client = null;
     if (active) {
+      this.teardownClient(active);
       try {
-        active.stopHeartbeat();
         await active.disconnect();
       } catch {
         // Ignore transport teardown errors on already-closed ports
@@ -290,8 +308,8 @@ export class NiimbotPrinterController {
   private attachClientListeners(client: NiimbotAbstractClient): void {
     client.on('disconnect', () => {
       if (this.client !== client) return;
-      client.stopHeartbeat();
       this.client = null;
+      this.teardownClient(client);
       this.status = 'disconnected';
       this.deviceName = null;
       this.batteryPercent = null;

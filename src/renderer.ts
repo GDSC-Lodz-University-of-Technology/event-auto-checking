@@ -137,14 +137,18 @@ export function resolveAttendeeNameSegments(attendee: BadgeAttendee): string[] {
   return [`#${attendee.id}`];
 }
 
+const SHARED_GRAPHEME_SEGMENTER: Intl.Segmenter | null =
+  typeof Intl !== 'undefined' && 'Segmenter' in Intl
+    ? new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+    : null;
+
 /**
  * Splits a string into user-perceived grapheme clusters so multi-codepoint
  * UTF-8 characters / diacritics are never sliced mid-character.
  */
 export function splitGraphemes(text: string): string[] {
-  if (typeof Intl !== 'undefined' && 'Segmenter' in Intl) {
-    const segmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
-    return Array.from(segmenter.segment(text), (s) => s.segment);
+  if (SHARED_GRAPHEME_SEGMENTER) {
+    return Array.from(SHARED_GRAPHEME_SEGMENTER.segment(text), (s) => s.segment);
   }
   return Array.from(text);
 }

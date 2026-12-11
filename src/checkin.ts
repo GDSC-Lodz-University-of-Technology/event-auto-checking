@@ -235,6 +235,8 @@ export class CheckInCoordinator {
   private readonly inFlightAttendeeIds = new Set<number>();
   /** Raw QR payload -> timestamp of last handling for cooldown deduplication. */
   private readonly lastSeenCodeAt = new Map<string, number>();
+  /** Shares a single in-flight attendee refresh across concurrent callers to avoid pile-ups. */
+  private loadAttendeesPromise: Promise<number> | null = null;
 
   constructor(options: CheckInCoordinatorOptions) {
     this.eventId = options.eventId;
@@ -245,26 +247,53 @@ export class CheckInCoordinator {
   }
 
   async loadAttendees(): Promise<number> {
-    if (this.chapterId === null) {
-      this.chapterId = await this.apiClient.fetchChapterId(this.eventId);
+    if (this.loadAttendeesPromise) {
+      return this.loadAttendeesPromise;
     }
 
-    const records = await this.apiClient.fetchAllAttendees(this.eventId, this.chapterId);
-    const nextMap = new Map<number, BevyAttendeeRecord>();
-
-    for (const record of records) {
-      const isCheckedIn = Boolean(record.is_checked_in) || this.confirmedCheckedInIds.has(record.id);
-      if (isCheckedIn) {
-        this.confirmedCheckedInIds.add(record.id);
+    const task = (async (): Promise<number> => {
+      if (this.chapterId === null) {
+        this.chapterId = await this.apiClient.fetchChapterId(this.eventId);
       }
-      nextMap.set(record.id, {
-        ...record,
-        is_checked_in: isCheckedIn,
-      });
-    }
 
-    this.attendees = nextMap;
-    return nextMap.size;
+      const records = await this.apiClient.fetchAllAttendees(this.eventId, this.chapterId);
+      const nextMap = new Map<number, BevyAttendeeRecord>();
+
+      for (const record of records) {
+        const isCheckedIn =
+          Boolean(record.is_checked_in) || this.confirmedCheckedInIds.has(record.id);
+        if (isCheckedIn) {
+          this.confirmedCheckedInIds.add(record.id);
+        }
+        nextMap.set(record.id, {
+          ...record,
+          is_checked_in: isCheckedIn,
+        });
+      }
+
+      this.attendees = nextMap;
+      return nextMap.size;
+    })();
+
+    this.loadAttendeesPromise = task;
+    try {
+      return await task;
+    } finally {
+      if (this.loadAttendeesPromise === task) {
+        this.loadAttendeesPromise = null;
+      }
+    }
+  }
+
+  private pruneExpiredCooldowns(now: number, cooldownMs: number): void {
+    if (this.lastSeenCodeAt.size <= 64) {
+      return;
+    }
+    for (const [seenCode, seenAt] of this.lastSeenCodeAt) {
+      if (now - seenAt >= cooldownMs) {
+        this.lastSeenCodeAt.delete(seenCode);
+      }
+    }
   }
 
   async handleScannedCode(rawCode: string): Promise<ScanOutcome> {
@@ -280,6 +309,7 @@ export class CheckInCoordinator {
     if (previousSeen !== undefined && timestamp - previousSeen < config.cooldownMs) {
       return { status: 'cooldown', code };
     }
+    this.pruneExpiredCooldowns(timestamp, config.cooldownMs);
     this.lastSeenCodeAt.set(code, timestamp);
 
     let match = matchAttendeeCode(code, this.eventId, this.attendees);

@@ -5,10 +5,32 @@ import { CheckInDeskUi } from './ui';
 
 const SPA_ROUTE_POLL_MS = 500;
 
+function registerMenuCommandsOnce(configManager: ConfigManager): void {
+  if (typeof GM_registerMenuCommand !== 'function') {
+    return;
+  }
+  try {
+    GM_registerMenuCommand('📷 Otwórz skaner GDG Check-in', () => {
+      document.getElementById('gdgqr-open-btn')?.click();
+    });
+    GM_registerMenuCommand('⚙️ Ustawienia drukarki Niimbot B1', () => {
+      document.getElementById('gdgqr-dock-settings')?.click();
+    });
+    GM_registerMenuCommand('🧪 Przełącz tryb Dry-Run', () => {
+      const next = !configManager.get().dryRun;
+      configManager.update({ dryRun: next });
+    });
+  } catch {
+    // Ignore outside Tampermonkey sandbox
+  }
+}
+
 function startDashboardController(): void {
   const configManager = new ConfigManager();
   const printer = new NiimbotPrinterController();
   const apiClient = new BevyApiClient();
+
+  registerMenuCommandsOnce(configManager);
 
   let activeEventId: number | null = null;
   let activeUi: CheckInDeskUi | null = null;
@@ -64,7 +86,23 @@ function startDashboardController(): void {
 
   window.addEventListener('popstate', syncRoute);
   window.addEventListener('urlchange', syncRoute);
-  window.setInterval(syncRoute, SPA_ROUTE_POLL_MS);
+  const routePollTimer = window.setInterval(syncRoute, SPA_ROUTE_POLL_MS);
+
+  window.addEventListener(
+    'pagehide',
+    () => {
+      window.clearInterval(routePollTimer);
+      window.removeEventListener('popstate', syncRoute);
+      window.removeEventListener('urlchange', syncRoute);
+      if (activeUi) {
+        activeUi.unmount();
+        activeUi = null;
+        activeEventId = null;
+      }
+      void printer.disconnect();
+    },
+    { once: true },
+  );
 }
 
 if (document.readyState === 'loading') {

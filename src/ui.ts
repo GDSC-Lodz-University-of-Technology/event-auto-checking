@@ -326,7 +326,8 @@ export class CheckInDeskUi {
   private overlayEl!: HTMLDivElement;
   private videoEl!: HTMLVideoElement;
   private statusEl!: HTMLDivElement;
-  private printerPillEl!: HTMLDivElement;
+  private printerDotEl!: HTMLSpanElement;
+  private printerLabelEl!: HTMLSpanElement;
   private dockPrinterBtn!: HTMLButtonElement;
   private connectBtn!: HTMLButtonElement;
   private reprintBtn!: HTMLButtonElement;
@@ -349,13 +350,16 @@ export class CheckInDeskUi {
   private stream: MediaStream | null = null;
   private scanTimer: number | null = null;
   private refreshTimer: number | null = null;
+  private readonly pendingTimeouts = new Set<number>();
+  private openSessionId = 0;
   private scanBusy = false;
+  private mounted = false;
+  private disposed = false;
 
   private unsubscribePrinter: (() => void) | null = null;
   private unsubscribeConfig: (() => void) | null = null;
   private keydownHandler: ((e: KeyboardEvent) => void) | null = null;
   private static stylesInjected = false;
-  private static menuCommandsRegistered = false;
 
   constructor(deps: CheckInUiDeps) {
     this.configManager = deps.configManager;
@@ -385,12 +389,15 @@ export class CheckInDeskUi {
   }
 
   mount(): void {
+    if (this.mounted || this.disposed) {
+      return;
+    }
+    this.mounted = true;
     this.ensureStylesInjected();
 
     this.buildDock();
     this.buildOverlay();
     this.buildSettingsModal();
-    this.registerTampermonkeyCommands();
 
     this.unsubscribePrinter = this.printer.subscribe((snap) => this.syncPrinterState(snap));
     this.unsubscribeConfig = this.configManager.subscribe((cfg) => this.syncConfigState(cfg));
@@ -410,13 +417,36 @@ export class CheckInDeskUi {
   }
 
   unmount(): void {
+    if (this.disposed) {
+      return;
+    }
+    this.disposed = true;
+    this.mounted = false;
     this.closeScanner();
+
     this.unsubscribePrinter?.();
+    this.unsubscribePrinter = null;
     this.unsubscribeConfig?.();
+    this.unsubscribeConfig = null;
+
     if (this.keydownHandler) {
       document.removeEventListener('keydown', this.keydownHandler);
       this.keydownHandler = null;
     }
+
+    if (this.audioCtx) {
+      const ctx = this.audioCtx;
+      this.audioCtx = null;
+      if (typeof ctx.close === 'function') {
+        void ctx.close().catch(() => undefined);
+      }
+    }
+
+    if (this.previewCanvasEl) {
+      this.previewCanvasEl.width = 0;
+      this.previewCanvasEl.height = 0;
+    }
+
     this.dockEl?.remove();
     this.overlayEl?.remove();
     this.settingsBackdropEl?.remove();
@@ -456,7 +486,7 @@ export class CheckInDeskUi {
     this.overlayEl.innerHTML = `
       <div id="gdgqr-topbar">
         <div class="gdgqr-topbar-group">
-          <div id="gdgqr-printer-pill"></div>
+          <div id="gdgqr-printer-pill"><span class="gdgqr-dot"></span><span>Drukarka niepołączona</span></div>
           <button type="button" class="gdgqr-btn primary" id="gdgqr-connect-btn"></button>
           <button type="button" class="gdgqr-btn" id="gdgqr-reprint-btn" disabled>🖨️ Drukuj ponownie</button>
         </div>
@@ -514,7 +544,9 @@ export class CheckInDeskUi {
 
     this.videoEl = this.overlayEl.querySelector('video')!;
     this.statusEl = this.overlayEl.querySelector('#gdgqr-status')!;
-    this.printerPillEl = this.overlayEl.querySelector('#gdgqr-printer-pill')!;
+    const pillSpans = this.overlayEl.querySelectorAll<HTMLSpanElement>('#gdgqr-printer-pill > span');
+    this.printerDotEl = pillSpans[0];
+    this.printerLabelEl = pillSpans[1];
     this.connectBtn = this.overlayEl.querySelector('#gdgqr-connect-btn')!;
     this.reprintBtn = this.overlayEl.querySelector('#gdgqr-reprint-btn')!;
     this.dryRunBtn = this.overlayEl.querySelector('#gdgqr-dryrun-btn')!;
@@ -667,27 +699,6 @@ export class CheckInDeskUi {
     });
   }
 
-  private registerTampermonkeyCommands(): void {
-    if (CheckInDeskUi.menuCommandsRegistered || typeof GM_registerMenuCommand !== 'function') {
-      return;
-    }
-    try {
-      GM_registerMenuCommand('📷 Otwórz skaner GDG Check-in', () => {
-        document.getElementById('gdgqr-open-btn')?.click();
-      });
-      GM_registerMenuCommand('⚙️ Ustawienia drukarki Niimbot B1', () => {
-        document.getElementById('gdgqr-dock-settings')?.click();
-      });
-      GM_registerMenuCommand('🧪 Przełącz tryb Dry-Run', () => {
-        const next = !this.configManager.get().dryRun;
-        this.configManager.update({ dryRun: next });
-      });
-      CheckInDeskUi.menuCommandsRegistered = true;
-    } catch {
-      // Ignore outside Tampermonkey sandbox
-    }
-  }
-
   private populateSettingsForm(cfg: BadgePrinterConfig): void {
     (this.settingsBackdropEl.querySelector('#gdgqr-cfg-transport') as HTMLSelectElement).value =
       cfg.transport;
@@ -809,13 +820,9 @@ export class CheckInDeskUi {
       pillText = snap.lastError;
     }
 
-    if (this.printerPillEl) {
-      this.printerPillEl.innerHTML = '';
-      const dot = document.createElement('span');
-      dot.className = `gdgqr-dot ${dotClass}`.trim();
-      const label = document.createElement('span');
-      label.textContent = pillText;
-      this.printerPillEl.append(dot, label);
+    if (this.printerDotEl && this.printerLabelEl) {
+      this.printerDotEl.className = `gdgqr-dot ${dotClass}`.trim();
+      this.printerLabelEl.textContent = pillText;
     }
 
     const isConnectedOrBusy = snap.status === 'connected' || snap.status === 'printing';
@@ -967,6 +974,7 @@ export class CheckInDeskUi {
   }
 
   private ensureAudio(): AudioContext | null {
+    if (this.disposed) return null;
     if (!this.audioCtx) {
       const Ctor = window.AudioContext ?? window.webkitAudioContext;
       if (Ctor) {
@@ -979,6 +987,17 @@ export class CheckInDeskUi {
     return this.audioCtx;
   }
 
+  private scheduleTimeout(fn: () => void, delayMs: number): void {
+    if (this.disposed) return;
+    const timerId = window.setTimeout(() => {
+      this.pendingTimeouts.delete(timerId);
+      if (!this.disposed) {
+        fn();
+      }
+    }, delayMs);
+    this.pendingTimeouts.add(timerId);
+  }
+
   private beep(freq: number, durationMs = 150): void {
     const ctx = this.ensureAudio();
     if (!ctx) return;
@@ -988,14 +1007,22 @@ export class CheckInDeskUi {
       osc.frequency.value = freq;
       osc.connect(gain);
       gain.connect(ctx.destination);
-      osc.start();
-      window.setTimeout(() => {
+      osc.onended = () => {
+        osc.onended = null;
         try {
-          osc.stop();
+          osc.disconnect();
         } catch {
-          // Ignore already stopped oscillator
+          // Ignore already disconnected node
         }
-      }, durationMs);
+        try {
+          gain.disconnect();
+        } catch {
+          // Ignore already disconnected node
+        }
+      };
+      const now = ctx.currentTime;
+      osc.start(now);
+      osc.stop(now + durationMs / 1000);
     } catch {
       // Audio feedback is non-critical
     }
@@ -1072,7 +1099,7 @@ export class CheckInDeskUi {
         const ticket = outcome.attendee.ticketTitle ? ` · ${outcome.attendee.ticketTitle}` : '';
         this.setStatus(`✅ ${outcome.displayName}${ticket} · 🖨️ Wydrukowano`, 'ok');
         this.beep(880, 140);
-        window.setTimeout(() => this.beep(1320, 150), 120);
+        this.scheduleTimeout(() => this.beep(1320, 150), 120);
         return;
       }
 
@@ -1080,7 +1107,7 @@ export class CheckInDeskUi {
         const ticket = outcome.attendee.ticketTitle ? ` · ${outcome.attendee.ticketTitle}` : '';
         this.setStatus(`✅ ${outcome.displayName}${ticket} · 🧪 Podgląd Dry-Run`, 'ok');
         this.beep(880, 140);
-        window.setTimeout(() => this.beep(1320, 150), 120);
+        this.scheduleTimeout(() => this.beep(1320, 150), 120);
         return;
       }
 
@@ -1088,7 +1115,7 @@ export class CheckInDeskUi {
         const ticket = outcome.attendee.ticketTitle ? ` · ${outcome.attendee.ticketTitle}` : '';
         this.setStatus(`✅ ${outcome.displayName}${ticket} (auto-wydruk wyłączony)`, 'ok');
         this.beep(880, 140);
-        window.setTimeout(() => this.beep(1320, 150), 120);
+        this.scheduleTimeout(() => this.beep(1320, 150), 120);
         return;
       }
 
@@ -1098,7 +1125,7 @@ export class CheckInDeskUi {
           : `${outcome.errorMessage} — kliknij „Drukuj ponownie”`;
         this.setStatus(`✅ Odznaczono: ${outcome.displayName} · ⚠️ Brak wydruku (${hint})`, 'warn');
         this.beep(880, 120);
-        window.setTimeout(() => this.beep(440, 260), 150);
+        this.scheduleTimeout(() => this.beep(440, 260), 150);
         return;
       }
     }
@@ -1119,18 +1146,57 @@ export class CheckInDeskUi {
     }
   }
 
+  private static stopMediaStream(mediaStream: MediaStream | null): void {
+    if (!mediaStream) return;
+    mediaStream.getTracks().forEach((track) => {
+      try {
+        track.stop();
+      } catch {
+        // Ignore already-stopped track errors
+      }
+    });
+  }
+
   async openScanner(): Promise<void> {
+    if (this.disposed) return;
+
+    const sessionId = ++this.openSessionId;
+    this.stopTimers();
+    CheckInDeskUi.stopMediaStream(this.stream);
+    this.stream = null;
+    this.videoEl.srcObject = null;
+
     this.overlayEl.style.display = 'flex';
     this.ensureAudio();
     this.setStatus('Ładuję listę uczestników z Bevy…', 'info');
 
+    let acquiredStream: MediaStream | null = null;
     try {
       const count = await this.coordinator.loadAttendees();
-      this.stream = await navigator.mediaDevices.getUserMedia({
+      if (this.disposed || sessionId !== this.openSessionId) {
+        return;
+      }
+
+      acquiredStream = await navigator.mediaDevices.getUserMedia({
         video: { facingMode: 'user', width: 1280, height: 720 },
       });
-      this.videoEl.srcObject = this.stream;
+      if (this.disposed || sessionId !== this.openSessionId) {
+        CheckInDeskUi.stopMediaStream(acquiredStream);
+        return;
+      }
+
+      this.stream = acquiredStream;
+      this.videoEl.srcObject = acquiredStream;
       await this.videoEl.play();
+
+      if (this.disposed || sessionId !== this.openSessionId) {
+        CheckInDeskUi.stopMediaStream(acquiredStream);
+        if (this.stream === acquiredStream) {
+          this.stream = null;
+          this.videoEl.srcObject = null;
+        }
+        return;
+      }
 
       const cfg = this.configManager.get();
       const printerHint = cfg.dryRun
@@ -1147,8 +1213,15 @@ export class CheckInDeskUi {
         REFRESH_MS,
       );
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      this.setStatus(`❌ ${msg}`, 'err');
+      CheckInDeskUi.stopMediaStream(acquiredStream);
+      if (this.stream === acquiredStream) {
+        this.stream = null;
+        this.videoEl.srcObject = null;
+      }
+      if (!this.disposed && sessionId === this.openSessionId) {
+        const msg = err instanceof Error ? err.message : String(err);
+        this.setStatus(`❌ ${msg}`, 'err');
+      }
     }
   }
 
@@ -1161,14 +1234,25 @@ export class CheckInDeskUi {
       window.clearInterval(this.refreshTimer);
       this.refreshTimer = null;
     }
+    for (const timerId of this.pendingTimeouts) {
+      window.clearTimeout(timerId);
+    }
+    this.pendingTimeouts.clear();
   }
 
   closeScanner(): void {
+    this.openSessionId++;
     this.stopTimers();
-    this.stream?.getTracks().forEach((track) => track.stop());
+    CheckInDeskUi.stopMediaStream(this.stream);
     this.stream = null;
-    this.videoEl.srcObject = null;
-    this.overlayEl.style.display = 'none';
+    if (this.videoEl) {
+      this.videoEl.srcObject = null;
+    }
+    this.frameCanvas.width = 0;
+    this.frameCanvas.height = 0;
+    if (this.overlayEl) {
+      this.overlayEl.style.display = 'none';
+    }
     // Deliberately keeps Niimbot B1 printer connected across scanner open/close cycles!
   }
 }

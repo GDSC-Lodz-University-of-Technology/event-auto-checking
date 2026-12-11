@@ -171,10 +171,6 @@ export class ConfigManager {
     return snapshot;
   }
 
-  reset(): BadgePrinterConfig {
-    return this.update({ ...DEFAULT_CONFIG });
-  }
-
   subscribe(listener: (config: BadgePrinterConfig) => void): () => void {
     this.listeners.add(listener);
     return () => {

@@ -244,10 +244,6 @@ export class CheckInCoordinator {
     this.now = options.now ?? (() => Date.now());
   }
 
-  getAttendeeCount(): number {
-    return this.attendees.size;
-  }
-
   async loadAttendees(): Promise<number> {
     if (this.chapterId === null) {
       this.chapterId = await this.apiClient.fetchChapterId(this.eventId);

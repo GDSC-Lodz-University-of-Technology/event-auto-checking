@@ -28,7 +28,6 @@ checkin-and-print-gdg/
 ├── tsconfig.json
 ├── vite.config.ts              # Vite + vite-plugin-monkey single-file .user.js build
 ├── vitest.config.ts            # Vitest jsdom unit test configuration
-├── scan-and-checkin-user.js    # Original webcam-only userscript (preserved for reference)
 ├── dist/
 │   └── checkin-and-print-gdg.user.js   # Built self-contained Tampermonkey bundle
 ├── src/

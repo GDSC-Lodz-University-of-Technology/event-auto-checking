@@ -1,0 +1,184 @@
+import { LabelType, type PrintDirection } from '@mmote/niimbluelib';
+
+export type PrinterTransport = 'serial' | 'bluetooth';
+
+export interface BadgePrinterConfig {
+  /** Connection transport: 'serial' (Web Serial USB, recommended for event desks) or 'bluetooth' fallback. */
+  transport: PrinterTransport;
+  /** Physical label width in millimeters (default: 50 mm). */
+  labelWidthMm: number;
+  /** Physical label height in millimeters (default: 30 mm). */
+  labelHeightMm: number;
+  /** Print direction for ImageEncoder: 'top' (B1 native feed) or 'left' (rotated 90° CW). */
+  printDirection: PrintDirection;
+  /** Thermal print density for Niimbot B1 (1..5, default: 3). */
+  density: number;
+  /** Niimbot paper/label type (default: LabelType.WithGaps = 1). */
+  labelType: LabelType;
+  /** Luminance threshold (32..240) for crisp 1-bit monochrome thermal binarization. */
+  threshold: number;
+  /** Automatically print badge immediately upon successful Bevy check-in. */
+  autoPrint: boolean;
+  /** Dry-run mode: render 50x30 mm preview canvas without sending packets to physical printer. */
+  dryRun: boolean;
+  /** Duplicate raw QR scan cooldown window in milliseconds. */
+  cooldownMs: number;
+}
+
+export interface KeyValueStorage {
+  getValue<T>(key: string, defaultValue: T): T;
+  setValue<T>(key: string, value: T): void;
+}
+
+declare global {
+  function GM_addStyle(css: string): HTMLStyleElement;
+  function GM_getValue<T>(key: string, defaultValue: T): T;
+  function GM_setValue<T>(key: string, value: T): void;
+  function GM_registerMenuCommand(name: string, listener: () => void): number;
+  const unsafeWindow: (Window & typeof globalThis) | undefined;
+}
+
+export const CONFIG_STORAGE_KEY = 'gdg_niimbot_b1_config_v1';
+
+export const DEFAULT_CONFIG: Readonly<BadgePrinterConfig> = Object.freeze({
+  transport: 'serial',
+  labelWidthMm: 50,
+  labelHeightMm: 30,
+  printDirection: 'top',
+  density: 3,
+  labelType: LabelType.WithGaps,
+  threshold: 160,
+  autoPrint: true,
+  dryRun: false,
+  cooldownMs: 4000,
+});
+
+const VALID_LABEL_TYPES = new Set<LabelType>([
+  LabelType.WithGaps,
+  LabelType.Black,
+  LabelType.Continuous,
+  LabelType.Transparent,
+]);
+
+function clampNumber(value: unknown, min: number, max: number, fallback: number): number {
+  const num = typeof value === 'number' ? value : Number(value);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.min(max, Math.max(min, num));
+}
+
+function clampInt(value: unknown, min: number, max: number, fallback: number): number {
+  return Math.round(clampNumber(value, min, max, fallback));
+}
+
+/**
+ * Validates and clamps partial user input into a safe BadgePrinterConfig.
+ */
+export function sanitizeConfig(raw: Partial<Record<keyof BadgePrinterConfig, unknown>> | null | undefined): BadgePrinterConfig {
+  const src = raw ?? {};
+  const transport: PrinterTransport = src.transport === 'bluetooth' ? 'bluetooth' : 'serial';
+  const printDirection: PrintDirection = src.printDirection === 'left' ? 'left' : 'top';
+  const candidateLabelType = Number(src.labelType) as LabelType;
+  const labelType = VALID_LABEL_TYPES.has(candidateLabelType)
+    ? candidateLabelType
+    : DEFAULT_CONFIG.labelType;
+
+  return {
+    transport,
+    labelWidthMm: clampInt(src.labelWidthMm, 15, 100, DEFAULT_CONFIG.labelWidthMm),
+    labelHeightMm: clampInt(src.labelHeightMm, 15, 100, DEFAULT_CONFIG.labelHeightMm),
+    printDirection,
+    density: clampInt(src.density, 1, 5, DEFAULT_CONFIG.density),
+    labelType,
+    threshold: clampInt(src.threshold, 32, 240, DEFAULT_CONFIG.threshold),
+    autoPrint: typeof src.autoPrint === 'boolean' ? src.autoPrint : DEFAULT_CONFIG.autoPrint,
+    dryRun: typeof src.dryRun === 'boolean' ? src.dryRun : DEFAULT_CONFIG.dryRun,
+    cooldownMs: clampInt(src.cooldownMs, 500, 30_000, DEFAULT_CONFIG.cooldownMs),
+  };
+}
+
+/**
+ * Default storage adapter backed by Tampermonkey GM_getValue/GM_setValue
+ * with automatic fallback to window.localStorage for standalone/test environments.
+ */
+export function createDefaultStorage(): KeyValueStorage {
+  const memoryFallback = new Map<string, unknown>();
+
+  return {
+    getValue<T>(key: string, defaultValue: T): T {
+      if (typeof GM_getValue === 'function') {
+        try {
+          return GM_getValue(key, defaultValue);
+        } catch {
+          // Fall through to localStorage
+        }
+      }
+      try {
+        if (typeof localStorage !== 'undefined') {
+          const raw = localStorage.getItem(key);
+          if (raw !== null) {
+            return JSON.parse(raw) as T;
+          }
+        }
+      } catch {
+        // Fall through to memory fallback
+      }
+      return (memoryFallback.has(key) ? memoryFallback.get(key) : defaultValue) as T;
+    },
+
+    setValue<T>(key: string, value: T): void {
+      memoryFallback.set(key, value);
+      if (typeof GM_setValue === 'function') {
+        try {
+          GM_setValue(key, value);
+          return;
+        } catch {
+          // Fall through to localStorage
+        }
+      }
+      try {
+        if (typeof localStorage !== 'undefined') {
+          localStorage.setItem(key, JSON.stringify(value));
+        }
+      } catch {
+        // Ignore quota / security errors in restricted environments
+      }
+    },
+  };
+}
+
+export class ConfigManager {
+  private current: BadgePrinterConfig;
+  private readonly storage: KeyValueStorage;
+  private readonly listeners = new Set<(config: BadgePrinterConfig) => void>();
+
+  constructor(storage: KeyValueStorage = createDefaultStorage()) {
+    this.storage = storage;
+    const saved = this.storage.getValue<Partial<BadgePrinterConfig> | null>(CONFIG_STORAGE_KEY, null);
+    this.current = sanitizeConfig(saved);
+  }
+
+  get(): BadgePrinterConfig {
+    return { ...this.current };
+  }
+
+  update(patch: Partial<BadgePrinterConfig>): BadgePrinterConfig {
+    this.current = sanitizeConfig({ ...this.current, ...patch });
+    this.storage.setValue(CONFIG_STORAGE_KEY, this.current);
+    const snapshot = this.get();
+    for (const listener of this.listeners) {
+      listener(snapshot);
+    }
+    return snapshot;
+  }
+
+  reset(): BadgePrinterConfig {
+    return this.update({ ...DEFAULT_CONFIG });
+  }
+
+  subscribe(listener: (config: BadgePrinterConfig) => void): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+}

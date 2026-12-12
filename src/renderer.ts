@@ -377,8 +377,8 @@ export function layoutBadgeText(
     };
   }
 
-  // Phase 1: Keep each logical segment (First Name / Surname) on its own single line,
-  // scaling font size smoothly by 1px based on name length & pixel width.
+  // Phase 1: Binary search (O(log N)) to keep each logical segment (First Name / Surname)
+  // on its own single line, scaling font size with 1px precision based on name length & pixel width.
   const singleLineCeilingPx = computeLengthBasedFontCeilingPx(
     segments,
     maxTextWidthPx,
@@ -386,65 +386,91 @@ export function layoutBadgeText(
   );
   const singleLineFloorPx = Math.max(MIN_FONT_SIZE_PX, SINGLE_LINE_KEEP_MIN_PX);
 
-  if (segments.length <= MAX_AUTO_LINES) {
-    for (let fontSizePx = singleLineCeilingPx; fontSizePx >= singleLineFloorPx; fontSizePx -= 1) {
-      const lineHeightPx = Math.round(fontSizePx * LINE_HEIGHT_RATIO);
-      if (segments.length * lineHeightPx > safeHeightPx) {
-        continue;
+  if (segments.length <= MAX_AUTO_LINES && singleLineCeilingPx >= singleLineFloorPx) {
+    let lo = singleLineFloorPx;
+    let hi = singleLineCeilingPx;
+    let bestPx = -1;
+
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      const lineHeightPx = Math.round(mid * LINE_HEIGHT_RATIO);
+      const fitsVertically = segments.length * lineHeightPx <= safeHeightPx;
+      const fitsHorizontally =
+        fitsVertically && segments.every((seg) => measureAtFontSize(seg, mid) <= maxTextWidthPx);
+
+      if (fitsHorizontally) {
+        bestPx = mid;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
       }
-      const allFitUnbroken = segments.every(
-        (seg) => measureAtFontSize(seg, fontSizePx) <= maxTextWidthPx,
-      );
-      if (allFitUnbroken) {
-        return {
-          lines: [...segments],
-          fontSizePx,
-          fontSizeMode: 'auto',
-          lineHeightPx,
-          maxTextWidthPx,
-          safeHeightPx,
-        };
-      }
+    }
+
+    if (bestPx !== -1) {
+      return {
+        lines: [...segments],
+        fontSizePx: bestPx,
+        fontSizeMode: 'auto',
+        lineHeightPx: Math.round(bestPx * LINE_HEIGHT_RATIO),
+        maxTextWidthPx,
+        safeHeightPx,
+      };
     }
   }
 
-  // Phase 2: Very long compound/hyphenated names that would shrink below 22px on 2 lines
-  // wrap across up to 4 lines for higher legibility.
+  // Phase 2: Binary search (O(log N)) for very long compound/hyphenated names that would
+  // shrink below 22px on 2 lines, wrapping cleanly across up to 4 lines for legibility.
   const multiLineCeilingPx = Math.max(
     MIN_FONT_SIZE_PX,
     Math.min(68, Math.floor(safeHeightPx * 0.44)),
   );
 
-  for (let fontSizePx = multiLineCeilingPx; fontSizePx >= MIN_FONT_SIZE_PX; fontSizePx -= 1) {
+  const tryMultiLineFit = (fontSizePx: number): string[] | null => {
     const isMinSize = fontSizePx === MIN_FONT_SIZE_PX;
     const measure = (text: string) => measureAtFontSize(text, fontSizePx);
     const allLines: string[] = [];
-    let fitsAllSegments = true;
 
     for (const seg of segments) {
       const wrapped = wrapSegment(seg, maxTextWidthPx, measure, isMinSize);
       if (!wrapped) {
-        fitsAllSegments = false;
-        break;
+        return null;
       }
       allLines.push(...wrapped);
     }
 
-    if (!fitsAllSegments) continue;
-
     const lineHeightPx = Math.round(fontSizePx * LINE_HEIGHT_RATIO);
-    const totalHeightPx = allLines.length * lineHeightPx;
-
-    if (allLines.length <= MAX_AUTO_LINES && totalHeightPx <= safeHeightPx) {
-      return {
-        lines: allLines,
-        fontSizePx,
-        fontSizeMode: 'auto',
-        lineHeightPx,
-        maxTextWidthPx,
-        safeHeightPx,
-      };
+    if (allLines.length <= MAX_AUTO_LINES && allLines.length * lineHeightPx <= safeHeightPx) {
+      return allLines;
     }
+    return null;
+  };
+
+  let mlLo = MIN_FONT_SIZE_PX;
+  let mlHi = multiLineCeilingPx;
+  let bestMultiPx = -1;
+  let bestMultiLines: string[] | null = null;
+
+  while (mlLo <= mlHi) {
+    const mid = (mlLo + mlHi) >> 1;
+    const candidateLines = tryMultiLineFit(mid);
+    if (candidateLines) {
+      bestMultiPx = mid;
+      bestMultiLines = candidateLines;
+      mlLo = mid + 1;
+    } else {
+      mlHi = mid - 1;
+    }
+  }
+
+  if (bestMultiPx !== -1 && bestMultiLines) {
+    return {
+      lines: bestMultiLines,
+      fontSizePx: bestMultiPx,
+      fontSizeMode: 'auto',
+      lineHeightPx: Math.round(bestMultiPx * LINE_HEIGHT_RATIO),
+      maxTextWidthPx,
+      safeHeightPx,
+    };
   }
 
   // Phase 3: Extreme fallback at minimum font size — cap to MAX_AUTO_LINES and ellipsize cleanly.

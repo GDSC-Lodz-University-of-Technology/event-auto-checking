@@ -1,5 +1,4 @@
 import { LabelType, type PrintDirection } from '@mmote/niimbluelib';
-import jsQR from 'jsqr';
 import {
   DEFAULT_CONFIG,
   FONT_SIZE_PRESETS_PX,
@@ -17,9 +16,11 @@ import {
 } from './i18n';
 import { formatAttendeeDisplayName, type CheckInCoordinator, type ScanOutcome } from './checkin';
 import type { NiimbotPrinterController, PrinterSnapshot } from './printer';
+import { QrFrameDecoder } from './qrDecoder';
 import type { BadgeAttendee, RenderedBadge } from './renderer';
 
-const SCAN_EVERY_MS = 200;
+const SCAN_IDLE_DELAY_MS = 180;
+const SCAN_PAUSED_DELAY_MS = 250;
 const REFRESH_MS = 60_000;
 
 type StatusKind = 'info' | 'ok' | 'warn' | 'err';
@@ -34,8 +35,12 @@ const UI_STYLES = `
     align-items: center;
     gap: 8px;
     font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    transform: translateZ(0);
+    contain: layout style;
   }
-  #gdgqr-dock * , #gdgqr-overlay * , #gdgqr-settings-backdrop * {
+  .gdgqr-dock-btn, .gdgqr-btn, .gdgqr-input, .gdgqr-select,
+  #gdgqr-overlay, #gdgqr-topbar, #gdgqr-scanner-card, #gdgqr-preview-card,
+  #gdgqr-status, #gdgqr-settings-backdrop, #gdgqr-settings-modal {
     box-sizing: border-box;
   }
   .gdgqr-dock-btn {
@@ -70,8 +75,7 @@ const UI_STYLES = `
     position: fixed;
     inset: 0;
     z-index: 99998;
-    background: rgba(10, 14, 23, 0.94);
-    backdrop-filter: blur(6px);
+    background: rgba(10, 14, 23, 0.98);
     display: none;
     flex-direction: column;
     padding: 16px 20px;
@@ -79,6 +83,8 @@ const UI_STYLES = `
     color: #f8fafc;
     font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
     overflow-y: auto;
+    transform: translateZ(0);
+    contain: layout style;
   }
   #gdgqr-topbar {
     display: flex;
@@ -176,6 +182,7 @@ const UI_STYLES = `
     max-height: 54vh;
     object-fit: contain;
     display: block;
+    transform: translateZ(0);
   }
   #gdgqr-status {
     width: 100%;
@@ -202,7 +209,7 @@ const UI_STYLES = `
     gap: 8px;
   }
   #gdgqr-sticker-stage {
-    background: repeating-conic-gradient(#1e293b 0% 25%, #0f172a 0% 50%) 50% / 16px 16px;
+    background: #0f172a;
     border: 1px dashed rgba(148, 163, 184, 0.35);
     border-radius: 10px;
     padding: 18px;
@@ -363,12 +370,7 @@ export class CheckInDeskUi {
   private testLastInput!: HTMLInputElement;
   private settingsBackdropEl!: HTMLDivElement;
 
-  private readonly frameCanvas = document.createElement('canvas');
-  private readonly frameCtx = this.frameCanvas.getContext('2d', { willReadFrequently: true });
-  private readonly barcodeDetector: BarcodeDetectorInstance | null =
-    typeof window !== 'undefined' && 'BarcodeDetector' in window && window.BarcodeDetector
-      ? new window.BarcodeDetector({ formats: ['qr_code'] })
-      : null;
+  private readonly qrDecoder = new QrFrameDecoder();
 
   private audioCtx: AudioContext | null = null;
   private stream: MediaStream | null = null;
@@ -376,7 +378,8 @@ export class CheckInDeskUi {
   private refreshTimer: number | null = null;
   private readonly pendingTimeouts = new Set<number>();
   private openSessionId = 0;
-  private scanBusy = false;
+  private scannerActive = false;
+  private settingsOpen = false;
   private mounted = false;
   private disposed = false;
 
@@ -398,7 +401,10 @@ export class CheckInDeskUi {
     if (typeof GM_addStyle === 'function') {
       try {
         const el = GM_addStyle(UI_STYLES);
-        if (el) el.id = 'gdgqr-styles';
+        if (el) {
+          el.id = 'gdgqr-styles';
+          el.setAttribute('data-darkreader-ignore', '');
+        }
         CheckInDeskUi.stylesInjected = true;
         return;
       } catch {
@@ -407,6 +413,7 @@ export class CheckInDeskUi {
     }
     const styleEl = document.createElement('style');
     styleEl.id = 'gdgqr-styles';
+    styleEl.setAttribute('data-darkreader-ignore', '');
     styleEl.textContent = UI_STYLES;
     (document.head || document.documentElement).appendChild(styleEl);
     CheckInDeskUi.stylesInjected = true;
@@ -958,11 +965,13 @@ export class CheckInDeskUi {
   }
 
   openSettings(): void {
+    this.settingsOpen = true;
     this.populateSettingsForm(this.configManager.get());
     this.settingsBackdropEl.style.display = 'flex';
   }
 
   closeSettings(): void {
+    this.settingsOpen = false;
     this.settingsBackdropEl.style.display = 'none';
   }
 
@@ -1248,42 +1257,74 @@ export class CheckInDeskUi {
     }
   }
 
-  private async decodeVideoFrame(): Promise<string | null> {
-    if (!this.frameCtx || this.videoEl.videoWidth === 0 || this.videoEl.videoHeight === 0) {
-      return null;
+  private shouldPauseScanning(): boolean {
+    if (this.settingsOpen || (typeof document !== 'undefined' && document.hidden)) {
+      return true;
     }
-
-    const scale = Math.min(1, 960 / this.videoEl.videoWidth);
-    this.frameCanvas.width = Math.round(this.videoEl.videoWidth * scale);
-    this.frameCanvas.height = Math.round(this.videoEl.videoHeight * scale);
-    this.frameCtx.drawImage(this.videoEl, 0, 0, this.frameCanvas.width, this.frameCanvas.height);
-
-    const img = this.frameCtx.getImageData(0, 0, this.frameCanvas.width, this.frameCanvas.height);
-    const qr = jsQR(img.data, img.width, img.height, { inversionAttempts: 'attemptBoth' });
-    if (qr?.data) {
-      return qr.data;
-    }
-
-    if (this.barcodeDetector) {
-      try {
-        const direct = await this.barcodeDetector.detect(this.frameCanvas);
-        if (direct[0]?.rawValue) return direct[0].rawValue;
-
-        const data = img.data;
-        for (let i = 0; i < data.length; i += 4) {
-          data[i] = 255 - data[i];
-          data[i + 1] = 255 - data[i + 1];
-          data[i + 2] = 255 - data[i + 2];
-        }
-        this.frameCtx.putImageData(img, 0, 0);
-        const inverted = await this.barcodeDetector.detect(this.frameCanvas);
-        if (inverted[0]?.rawValue) return inverted[0].rawValue;
-      } catch {
-        // Ignore transient BarcodeDetector frame errors
+    const active = typeof document !== 'undefined' ? document.activeElement : null;
+    if (active && this.overlayEl?.contains(active)) {
+      const tag = active.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {
+        return true;
       }
     }
+    return false;
+  }
 
-    return null;
+  private scheduleNextScan(sessionId: number, delayMs: number): void {
+    if (this.disposed || !this.scannerActive || sessionId !== this.openSessionId) {
+      return;
+    }
+    if (this.scanTimer !== null) {
+      window.clearTimeout(this.scanTimer);
+    }
+    this.scanTimer = window.setTimeout(() => {
+      this.scanTimer = null;
+      void this.runScanStep(sessionId);
+    }, delayMs);
+  }
+
+  private scheduleNextRefresh(sessionId: number): void {
+    if (this.disposed || !this.scannerActive || sessionId !== this.openSessionId) {
+      return;
+    }
+    if (this.refreshTimer !== null) {
+      window.clearTimeout(this.refreshTimer);
+    }
+    this.refreshTimer = window.setTimeout(() => {
+      this.refreshTimer = null;
+      void this.coordinator
+        .loadAttendees()
+        .catch(() => undefined)
+        .finally(() => this.scheduleNextRefresh(sessionId));
+    }, REFRESH_MS);
+  }
+
+  private async runScanStep(sessionId: number): Promise<void> {
+    if (this.disposed || !this.scannerActive || sessionId !== this.openSessionId) {
+      return;
+    }
+
+    if (this.shouldPauseScanning()) {
+      this.scheduleNextScan(sessionId, SCAN_PAUSED_DELAY_MS);
+      return;
+    }
+
+    try {
+      const rawCode = await this.qrDecoder.decodeFromVideo(this.videoEl);
+      if (this.disposed || !this.scannerActive || sessionId !== this.openSessionId) {
+        return;
+      }
+      if (rawCode) {
+        console.info('[gdgqr] Zeskanowano QR:', rawCode);
+        const outcome = await this.coordinator.handleScannedCode(rawCode);
+        if (!this.disposed && sessionId === this.openSessionId) {
+          this.presentScanOutcome(outcome);
+        }
+      }
+    } finally {
+      this.scheduleNextScan(sessionId, SCAN_IDLE_DELAY_MS);
+    }
   }
 
   private presentScanOutcome(outcome: ScanOutcome): void {
@@ -1353,21 +1394,6 @@ export class CheckInDeskUi {
     }
   }
 
-  private async tick(): Promise<void> {
-    if (this.scanBusy || this.videoEl.readyState < 2) return;
-    this.scanBusy = true;
-    try {
-      const rawCode = await this.decodeVideoFrame();
-      if (rawCode) {
-        console.info('[gdgqr] Zeskanowano QR:', rawCode);
-        const outcome = await this.coordinator.handleScannedCode(rawCode);
-        this.presentScanOutcome(outcome);
-      }
-    } finally {
-      this.scanBusy = false;
-    }
-  }
-
   private static stopMediaStream(mediaStream: MediaStream | null): void {
     if (!mediaStream) return;
     mediaStream.getTracks().forEach((track) => {
@@ -1431,11 +1457,9 @@ export class CheckInDeskUi {
       this.setStatus(readyT.statusReady(count, printerHint), 'info');
 
       this.stopTimers();
-      this.scanTimer = window.setInterval(() => void this.tick(), SCAN_EVERY_MS);
-      this.refreshTimer = window.setInterval(
-        () => void this.coordinator.loadAttendees().catch(() => undefined),
-        REFRESH_MS,
-      );
+      this.scannerActive = true;
+      this.scheduleNextScan(sessionId, SCAN_IDLE_DELAY_MS);
+      this.scheduleNextRefresh(sessionId);
     } catch (err) {
       CheckInDeskUi.stopMediaStream(acquiredStream);
       if (this.stream === acquiredStream) {
@@ -1450,12 +1474,13 @@ export class CheckInDeskUi {
   }
 
   private stopTimers(): void {
+    this.scannerActive = false;
     if (this.scanTimer !== null) {
-      window.clearInterval(this.scanTimer);
+      window.clearTimeout(this.scanTimer);
       this.scanTimer = null;
     }
     if (this.refreshTimer !== null) {
-      window.clearInterval(this.refreshTimer);
+      window.clearTimeout(this.refreshTimer);
       this.refreshTimer = null;
     }
     for (const timerId of this.pendingTimeouts) {
@@ -1472,8 +1497,7 @@ export class CheckInDeskUi {
     if (this.videoEl) {
       this.videoEl.srcObject = null;
     }
-    this.frameCanvas.width = 0;
-    this.frameCanvas.height = 0;
+    this.qrDecoder.releaseResources();
     if (this.overlayEl) {
       this.overlayEl.style.display = 'none';
     }

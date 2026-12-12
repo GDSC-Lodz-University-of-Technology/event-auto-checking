@@ -1,3 +1,4 @@
+/// <reference types="vite/client" />
 // Ambient Web Hardware & Experimental Browser API types
 
 interface SerialPortInfo {

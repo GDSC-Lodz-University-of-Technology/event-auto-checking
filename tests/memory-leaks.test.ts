@@ -312,4 +312,47 @@ describe('Memory & resource leak prevention', () => {
 
     ui.unmount();
   });
+
+  it('switches UI language via i18n in ⚙️ Ustawienia and saves default font size', () => {
+    const configManager = new ConfigManager(createMemoryStorage());
+    const { createCanvas } = createFakeCanvasFactory();
+    const printer = new NiimbotPrinterController({ renderOptions: { createCanvas } });
+    const coordinator = new CheckInCoordinator({
+      eventId: 133676,
+      apiClient: {
+        fetchChapterId: vi.fn(async () => 1),
+        fetchAllAttendees: vi.fn(async () => []),
+        markCheckedIn: vi.fn(async () => undefined),
+      } as unknown as BevyApiClient,
+      configManager,
+      printer,
+    });
+
+    const ui = new CheckInDeskUi({ configManager, printer, coordinator });
+    ui.mount();
+
+    // Default Polish title is concise "⚙️ Ustawienia"
+    expect(document.getElementById('gdgqr-settings-title')?.textContent).toBe('⚙️ Ustawienia');
+    expect(document.getElementById('gdgqr-settings-btn')?.textContent).toBe('⚙️ Ustawienia');
+
+    // Open settings, switch to English and set default font size to 40 px
+    ui.openSettings();
+    const localeSelect = document.getElementById('gdgqr-cfg-locale') as HTMLSelectElement;
+    const defaultFontSelect = document.getElementById('gdgqr-cfg-fontsize') as HTMLSelectElement;
+    localeSelect.value = 'en';
+    defaultFontSelect.value = '40';
+
+    (document.getElementById('gdgqr-cfg-save') as HTMLButtonElement).click();
+
+    expect(configManager.get().locale).toBe('en');
+    expect(configManager.get().defaultFontSize).toBe(40);
+    expect(document.getElementById('gdgqr-settings-title')?.textContent).toBe('⚙️ Settings');
+    expect(document.getElementById('gdgqr-settings-btn')?.textContent).toBe('⚙️ Settings');
+    expect(document.getElementById('gdgqr-open-btn')?.textContent).toBe('📷 Check-in Scanner');
+    expect(
+      (document.getElementById('gdgqr-override-fontsize') as HTMLSelectElement).value,
+    ).toBe('40');
+
+    ui.unmount();
+  });
 });

@@ -9,6 +9,12 @@ import {
   type FontSizeOption,
   type PrinterTransport,
 } from './config';
+import {
+  SUPPORTED_LOCALES,
+  getTranslations,
+  sanitizeLocale,
+  type Translations,
+} from './i18n';
 import { formatAttendeeDisplayName, type CheckInCoordinator, type ScanOutcome } from './checkin';
 import type { NiimbotPrinterController, PrinterSnapshot } from './printer';
 import type { BadgeAttendee, RenderedBadge } from './renderer';
@@ -337,6 +343,8 @@ export class CheckInDeskUi {
   private readonly coordinator: CheckInCoordinator;
 
   private dockEl!: HTMLDivElement;
+  private dockOpenBtn!: HTMLButtonElement;
+  private dockSettingsBtn!: HTMLButtonElement;
   private overlayEl!: HTMLDivElement;
   private videoEl!: HTMLVideoElement;
   private statusEl!: HTMLDivElement;
@@ -468,98 +476,104 @@ export class CheckInDeskUi {
     this.settingsBackdropEl?.remove();
   }
 
+  private t(): Translations {
+    return getTranslations(this.configManager.get().locale);
+  }
+
   private buildDock(): void {
+    const t = this.t();
     const dock = document.createElement('div');
     dock.id = 'gdgqr-dock';
     this.dockEl = dock;
 
-    const openBtn = document.createElement('button');
-    openBtn.id = 'gdgqr-open-btn';
-    openBtn.className = 'gdgqr-dock-btn';
-    openBtn.textContent = '📷 Skaner check-in';
-    openBtn.addEventListener('click', () => void this.openScanner());
+    this.dockOpenBtn = document.createElement('button');
+    this.dockOpenBtn.id = 'gdgqr-open-btn';
+    this.dockOpenBtn.className = 'gdgqr-dock-btn';
+    this.dockOpenBtn.textContent = t.dockOpenScanner;
+    this.dockOpenBtn.addEventListener('click', () => void this.openScanner());
 
     this.dockPrinterBtn = document.createElement('button');
     this.dockPrinterBtn.id = 'gdgqr-dock-printer';
     this.dockPrinterBtn.className = 'gdgqr-dock-btn';
-    this.dockPrinterBtn.title = 'Połącz / rozłącz drukarkę Niimbot B1';
+    this.dockPrinterBtn.title = t.dockPrinterTooltip;
     this.dockPrinterBtn.addEventListener('click', () => void this.togglePrinterConnection());
 
-    const settingsBtn = document.createElement('button');
-    settingsBtn.id = 'gdgqr-dock-settings';
-    settingsBtn.className = 'gdgqr-dock-btn';
-    settingsBtn.textContent = '⚙️';
-    settingsBtn.title = 'Ustawienia drukarki Niimbot B1 i etykiety';
-    settingsBtn.addEventListener('click', () => this.openSettings());
+    this.dockSettingsBtn = document.createElement('button');
+    this.dockSettingsBtn.id = 'gdgqr-dock-settings';
+    this.dockSettingsBtn.className = 'gdgqr-dock-btn';
+    this.dockSettingsBtn.textContent = '⚙️';
+    this.dockSettingsBtn.title = t.dockSettingsTooltip;
+    this.dockSettingsBtn.addEventListener('click', () => this.openSettings());
 
-    dock.append(openBtn, this.dockPrinterBtn, settingsBtn);
+    dock.append(this.dockOpenBtn, this.dockPrinterBtn, this.dockSettingsBtn);
     document.body.appendChild(dock);
   }
 
   private buildOverlay(): void {
+    const t = this.t();
     this.overlayEl = document.createElement('div');
     this.overlayEl.id = 'gdgqr-overlay';
     this.overlayEl.innerHTML = `
       <div id="gdgqr-topbar">
         <div class="gdgqr-topbar-group">
-          <div id="gdgqr-printer-pill"><span class="gdgqr-dot"></span><span>Drukarka niepołączona</span></div>
+          <div id="gdgqr-printer-pill"><span class="gdgqr-dot"></span><span>${t.printerDisconnected}</span></div>
           <button type="button" class="gdgqr-btn primary" id="gdgqr-connect-btn"></button>
-          <button type="button" class="gdgqr-btn" id="gdgqr-reprint-btn" disabled>🖨️ Drukuj ponownie</button>
+          <button type="button" class="gdgqr-btn" id="gdgqr-reprint-btn" disabled>${t.btnReprint}</button>
         </div>
         <div class="gdgqr-topbar-group">
           <button type="button" class="gdgqr-btn" id="gdgqr-dryrun-btn"></button>
-          <button type="button" class="gdgqr-btn" id="gdgqr-settings-btn">⚙️ Ustawienia etykiety</button>
-          <button type="button" class="gdgqr-btn" id="gdgqr-close-btn">✕ Zamknij (Esc)</button>
+          <button type="button" class="gdgqr-btn" id="gdgqr-settings-btn">${t.btnSettings}</button>
+          <button type="button" class="gdgqr-btn" id="gdgqr-close-btn">${t.btnCloseEsc}</button>
         </div>
       </div>
 
       <div id="gdgqr-workspace">
         <div id="gdgqr-scanner-card">
           <div class="gdgqr-card-title">
-            <span>📷 Skaner biletów QR (Bevy)</span>
-            <span style="font-size:12px;color:#94a3b8;font-weight:500">Auto check-in + wydruk identyfikatora</span>
+            <span id="gdgqr-scanner-title">${t.scannerTitle}</span>
+            <span id="gdgqr-scanner-subtitle" style="font-size:12px;color:#94a3b8;font-weight:500">${t.scannerSubtitle}</span>
           </div>
           <div id="gdgqr-video-wrap">
             <video playsinline muted></video>
           </div>
-          <div id="gdgqr-status" class="info">Start…</div>
+          <div id="gdgqr-status" class="info">${t.statusStart}</div>
         </div>
 
         <div id="gdgqr-preview-card">
           <div class="gdgqr-card-title">
-            <span>🏷️ Podgląd etykiety Niimbot B1</span>
+            <span id="gdgqr-preview-title">${t.previewTitle}</span>
             <span id="gdgqr-preview-dim-badge" style="font-size:12px;color:#94a3b8;font-weight:500">50×30 mm</span>
           </div>
           <div id="gdgqr-sticker-stage">
             <canvas id="gdgqr-preview-canvas" style="display:none"></canvas>
-            <div id="gdgqr-preview-empty">Zeskanuj kod QR lub użyj pola testowego poniżej, aby zobaczyć podgląd 50×30 mm (1-bit).</div>
+            <div id="gdgqr-preview-empty">${t.previewEmpty}</div>
           </div>
-          <div id="gdgqr-preview-meta">Oczekiwanie na pierwszego uczestnika…</div>
+          <div id="gdgqr-preview-meta">${t.previewWaiting}</div>
 
           <div id="gdgqr-fontsize-bar">
-            <label for="gdgqr-override-fontsize" style="font-size:12px;font-weight:600;color:#cbd5e1;white-space:nowrap">
-              🔤 Rozmiar czcionki:
+            <label id="gdgqr-fontsize-label" for="gdgqr-override-fontsize" style="font-size:12px;font-weight:600;color:#cbd5e1;white-space:nowrap">
+              ${t.fontSizeLabel}
             </label>
             <select id="gdgqr-override-fontsize" class="gdgqr-select" style="flex:1;min-width:155px"></select>
-            <button type="button" class="gdgqr-btn" id="gdgqr-reset-fontsize-btn" disabled title="Przywróć domyślny rozmiar czcionki z ustawień">
-              ↺ Domyślny
+            <button type="button" class="gdgqr-btn" id="gdgqr-reset-fontsize-btn" disabled title="${t.fontSizeResetTooltip}">
+              ${t.fontSizeResetBtn}
             </button>
           </div>
 
           <div id="gdgqr-test-box">
-            <div style="font-size:12px;font-weight:600;color:#cbd5e1">🧪 Szybki test / podgląd bez skanowania QR:</div>
+            <div id="gdgqr-test-box-title" style="font-size:12px;font-weight:600;color:#cbd5e1">${t.testBoxTitle}</div>
             <div class="gdgqr-chip-row">
               <button type="button" class="gdgqr-chip" data-first="Adam" data-last="Jóźwiak">Adam Jóźwiak</button>
               <button type="button" class="gdgqr-chip" data-first="Grzegorz" data-last="Brzęczyszczykiewicz">Grzegorz Brzęczyszczykiewicz</button>
               <button type="button" class="gdgqr-chip" data-first="Aleksandra" data-last="Kowalska-Nowakowska">Aleksandra Kowalska-Nowakowska</button>
             </div>
             <div class="gdgqr-input-row">
-              <input type="text" class="gdgqr-input" id="gdgqr-test-first" placeholder="Imię (np. Adam)" value="Adam" />
-              <input type="text" class="gdgqr-input" id="gdgqr-test-last" placeholder="Nazwisko (np. Jóźwiak)" value="Jóźwiak" />
+              <input type="text" class="gdgqr-input" id="gdgqr-test-first" placeholder="${t.testFirstPlaceholder}" value="Adam" />
+              <input type="text" class="gdgqr-input" id="gdgqr-test-last" placeholder="${t.testLastPlaceholder}" value="Jóźwiak" />
             </div>
             <div style="display:flex;gap:8px;flex-wrap:wrap">
-              <button type="button" class="gdgqr-btn" id="gdgqr-test-preview-btn">👁️ Podgląd (Dry-Run)</button>
-              <button type="button" class="gdgqr-btn primary" id="gdgqr-test-print-btn">🖨️ Wydruk testowy</button>
+              <button type="button" class="gdgqr-btn" id="gdgqr-test-preview-btn">${t.btnTestPreview}</button>
+              <button type="button" class="gdgqr-btn primary" id="gdgqr-test-print-btn">${t.btnTestPrint}</button>
             </div>
           </div>
         </div>
@@ -627,28 +641,36 @@ export class CheckInDeskUi {
   }
 
   private buildSettingsModal(): void {
+    const t = this.t();
     this.settingsBackdropEl = document.createElement('div');
     this.settingsBackdropEl.id = 'gdgqr-settings-backdrop';
     this.settingsBackdropEl.innerHTML = `
       <div id="gdgqr-settings-modal" role="dialog" aria-modal="true">
         <div class="gdgqr-card-title" style="font-size:16px">
-          <span>⚙️ Ustawienia Niimbot B1 i etykiety</span>
+          <span id="gdgqr-settings-title">${t.settingsTitle}</span>
           <button type="button" class="gdgqr-btn" id="gdgqr-cfg-close">✕</button>
         </div>
 
         <div class="gdgqr-field">
-          <label for="gdgqr-cfg-transport">Transport połączenia</label>
-          <select id="gdgqr-cfg-transport" class="gdgqr-select">
-            <option value="serial">USB — Web Serial (Zalecane na zatłoczony event desk)</option>
-            <option value="bluetooth">Bluetooth — Web Bluetooth (Tryb awaryjny)</option>
+          <label id="gdgqr-lbl-locale" for="gdgqr-cfg-locale">${t.cfgLanguageLabel}</label>
+          <select id="gdgqr-cfg-locale" class="gdgqr-select">
+            ${SUPPORTED_LOCALES.map((l) => `<option value="${l.code}">${l.label}</option>`).join('')}
           </select>
-          <small>USB gwarantuje brak zakłóceń 2.4 GHz, ładowanie baterii i brak pomyłek przy kilku drukarkach B1 obok siebie.</small>
         </div>
 
         <div class="gdgqr-field">
-          <label>Szybki wybór rozmiaru etykiety</label>
+          <label id="gdgqr-lbl-transport" for="gdgqr-cfg-transport">${t.cfgTransportLabel}</label>
+          <select id="gdgqr-cfg-transport" class="gdgqr-select">
+            <option value="serial">${t.cfgTransportSerial}</option>
+            <option value="bluetooth">${t.cfgTransportBluetooth}</option>
+          </select>
+          <small id="gdgqr-hint-transport">${t.cfgTransportHint}</small>
+        </div>
+
+        <div class="gdgqr-field">
+          <label id="gdgqr-lbl-presets">${t.cfgPresetsLabel}</label>
           <div class="gdgqr-chip-row">
-            <button type="button" class="gdgqr-chip gdgqr-size-preset" data-w="50" data-h="30">50×30 mm (Domyślna)</button>
+            <button type="button" class="gdgqr-chip gdgqr-size-preset" id="gdgqr-preset-default" data-w="50" data-h="30">50×30 mm${t.cfgPresetDefaultSuffix}</button>
             <button type="button" class="gdgqr-chip gdgqr-size-preset" data-w="40" data-h="30">40×30 mm</button>
             <button type="button" class="gdgqr-chip gdgqr-size-preset" data-w="50" data-h="50">50×50 mm</button>
             <button type="button" class="gdgqr-chip gdgqr-size-preset" data-w="40" data-h="20">40×20 mm</button>
@@ -658,66 +680,66 @@ export class CheckInDeskUi {
 
         <div class="gdgqr-input-row">
           <div class="gdgqr-field">
-            <label for="gdgqr-cfg-width">Szerokość (mm)</label>
+            <label id="gdgqr-lbl-width" for="gdgqr-cfg-width">${t.cfgWidthLabel}</label>
             <input type="number" id="gdgqr-cfg-width" class="gdgqr-input" min="15" max="100" />
           </div>
           <div class="gdgqr-field">
-            <label for="gdgqr-cfg-height">Wysokość (mm)</label>
+            <label id="gdgqr-lbl-height" for="gdgqr-cfg-height">${t.cfgHeightLabel}</label>
             <input type="number" id="gdgqr-cfg-height" class="gdgqr-input" min="15" max="100" />
           </div>
         </div>
 
         <div class="gdgqr-input-row">
           <div class="gdgqr-field">
-            <label for="gdgqr-cfg-dir">Kierunek druku</label>
+            <label id="gdgqr-lbl-dir" for="gdgqr-cfg-dir">${t.cfgDirectionLabel}</label>
             <select id="gdgqr-cfg-dir" class="gdgqr-select">
-              <option value="top">top (Domyślny dla B1 — wzdłuż rolki)</option>
-              <option value="left">left (Obrót 90° zgodnie z zegarem)</option>
+              <option value="top">${t.cfgDirectionTop}</option>
+              <option value="left">${t.cfgDirectionLeft}</option>
             </select>
           </div>
           <div class="gdgqr-field">
-            <label for="gdgqr-cfg-density">Gęstość druku (1–5)</label>
+            <label id="gdgqr-lbl-density" for="gdgqr-cfg-density">${t.cfgDensityLabel}</label>
             <input type="number" id="gdgqr-cfg-density" class="gdgqr-input" min="1" max="5" />
           </div>
         </div>
 
         <div class="gdgqr-field">
-          <label for="gdgqr-cfg-fontsize">Domyślny rozmiar czcionki na etykiecie</label>
+          <label id="gdgqr-lbl-fontsize" for="gdgqr-cfg-fontsize">${t.cfgDefaultFontSizeLabel}</label>
           <select id="gdgqr-cfg-fontsize" class="gdgqr-select"></select>
-          <small>„Auto” automatycznie dobiera rozmiar czcionki do długości imienia i nazwiska uczestnika. Możesz go tymczasowo nadpisać w sekcji druku.</small>
+          <small id="gdgqr-hint-fontsize">${t.cfgDefaultFontSizeHint}</small>
         </div>
 
         <div class="gdgqr-input-row">
           <div class="gdgqr-field">
-            <label for="gdgqr-cfg-paper">Typ papieru (B1)</label>
+            <label id="gdgqr-lbl-paper" for="gdgqr-cfg-paper">${t.cfgPaperLabel}</label>
             <select id="gdgqr-cfg-paper" class="gdgqr-select">
-              <option value="${LabelType.WithGaps}">Z przerwami (WithGaps — standard)</option>
-              <option value="${LabelType.Black}">Czarny znacznik (Black)</option>
-              <option value="${LabelType.Transparent}">Przezroczysty (Transparent)</option>
-              <option value="${LabelType.Continuous}">Ciągły (Continuous)</option>
+              <option value="${LabelType.WithGaps}">${t.cfgPaperWithGaps}</option>
+              <option value="${LabelType.Black}">${t.cfgPaperBlack}</option>
+              <option value="${LabelType.Transparent}">${t.cfgPaperTransparent}</option>
+              <option value="${LabelType.Continuous}">${t.cfgPaperContinuous}</option>
             </select>
           </div>
           <div class="gdgqr-field">
-            <label for="gdgqr-cfg-threshold">Próg czerni 1-bit (32–240)</label>
+            <label id="gdgqr-lbl-threshold" for="gdgqr-cfg-threshold">${t.cfgThresholdLabel}</label>
             <input type="number" id="gdgqr-cfg-threshold" class="gdgqr-input" min="32" max="240" />
           </div>
         </div>
 
         <label class="gdgqr-check-field">
           <input type="checkbox" id="gdgqr-cfg-autoprint" />
-          <span>Automatycznie drukuj identyfikator po udanym check-in</span>
+          <span id="gdgqr-lbl-autoprint">${t.cfgAutoPrintLabel}</span>
         </label>
 
         <label class="gdgqr-check-field">
           <input type="checkbox" id="gdgqr-cfg-dryrun" />
-          <span>🧪 Tryb Dry-Run (generuj podgląd 50×30 mm bez wysyłania do drukarki)</span>
+          <span id="gdgqr-lbl-dryrun">${t.cfgDryRunLabel}</span>
         </label>
 
         <div style="display:flex;justify-content:space-between;gap:10px;margin-top:6px">
-          <button type="button" class="gdgqr-btn" id="gdgqr-cfg-reset">Przywróć domyślne</button>
+          <button type="button" class="gdgqr-btn" id="gdgqr-cfg-reset">${t.btnResetDefaults}</button>
           <div style="display:flex;gap:8px">
-            <button type="button" class="gdgqr-btn" id="gdgqr-cfg-cancel">Anuluj</button>
-            <button type="button" class="gdgqr-btn primary" id="gdgqr-cfg-save">Zapisz ustawienia</button>
+            <button type="button" class="gdgqr-btn" id="gdgqr-cfg-cancel">${t.btnCancel}</button>
+            <button type="button" class="gdgqr-btn primary" id="gdgqr-cfg-save">${t.btnSaveSettings}</button>
           </div>
         </div>
       </div>
@@ -772,13 +794,13 @@ export class CheckInDeskUi {
     }
 
     selectEl.innerHTML = '';
+    const t = this.t();
     for (const val of values) {
       const opt = document.createElement('option');
       opt.value = String(val);
-      const baseLabel =
-        val === 'auto' ? 'Auto (wg długości imienia i nazwiska)' : `${val} px`;
+      const baseLabel = val === 'auto' ? t.fontSizeAutoLabel : `${val} px`;
       const isDefault = markDefaultValue !== undefined && val === markDefaultValue;
-      opt.textContent = isDefault ? `${baseLabel} — domyślny` : baseLabel;
+      opt.textContent = isDefault ? `${baseLabel}${t.fontSizeDefaultSuffix}` : baseLabel;
       if (val === selectedValue) {
         opt.selected = true;
       }
@@ -786,7 +808,72 @@ export class CheckInDeskUi {
     }
   }
 
+  private applyTranslations(t: Translations): void {
+    if (this.dockOpenBtn) this.dockOpenBtn.textContent = t.dockOpenScanner;
+    if (this.dockPrinterBtn) this.dockPrinterBtn.title = t.dockPrinterTooltip;
+    if (this.dockSettingsBtn) this.dockSettingsBtn.title = t.dockSettingsTooltip;
+
+    const setText = (root: HTMLElement | undefined, selector: string, text: string) => {
+      const el = root?.querySelector(selector);
+      if (el) el.textContent = text;
+    };
+
+    if (this.overlayEl) {
+      setText(this.overlayEl, '#gdgqr-settings-btn', t.btnSettings);
+      setText(this.overlayEl, '#gdgqr-close-btn', t.btnCloseEsc);
+      setText(this.overlayEl, '#gdgqr-scanner-title', t.scannerTitle);
+      setText(this.overlayEl, '#gdgqr-scanner-subtitle', t.scannerSubtitle);
+      setText(this.overlayEl, '#gdgqr-preview-title', t.previewTitle);
+      setText(this.overlayEl, '#gdgqr-preview-empty', t.previewEmpty);
+      setText(this.overlayEl, '#gdgqr-fontsize-label', t.fontSizeLabel);
+      setText(this.overlayEl, '#gdgqr-test-box-title', t.testBoxTitle);
+      setText(this.overlayEl, '#gdgqr-test-preview-btn', t.btnTestPreview);
+      setText(this.overlayEl, '#gdgqr-test-print-btn', t.btnTestPrint);
+      if (this.resetFontSizeBtn) {
+        this.resetFontSizeBtn.textContent = t.fontSizeResetBtn;
+        this.resetFontSizeBtn.title = t.fontSizeResetTooltip;
+      }
+      if (this.testFirstInput) this.testFirstInput.placeholder = t.testFirstPlaceholder;
+      if (this.testLastInput) this.testLastInput.placeholder = t.testLastPlaceholder;
+      if (!this.printer.getSnapshot().lastAttendee && this.previewMetaEl) {
+        this.previewMetaEl.textContent = t.previewWaiting;
+      }
+    }
+
+    if (this.settingsBackdropEl) {
+      setText(this.settingsBackdropEl, '#gdgqr-settings-title', t.settingsTitle);
+      setText(this.settingsBackdropEl, '#gdgqr-lbl-locale', t.cfgLanguageLabel);
+      setText(this.settingsBackdropEl, '#gdgqr-lbl-transport', t.cfgTransportLabel);
+      setText(this.settingsBackdropEl, '#gdgqr-cfg-transport option[value="serial"]', t.cfgTransportSerial);
+      setText(this.settingsBackdropEl, '#gdgqr-cfg-transport option[value="bluetooth"]', t.cfgTransportBluetooth);
+      setText(this.settingsBackdropEl, '#gdgqr-hint-transport', t.cfgTransportHint);
+      setText(this.settingsBackdropEl, '#gdgqr-lbl-presets', t.cfgPresetsLabel);
+      setText(this.settingsBackdropEl, '#gdgqr-preset-default', `50×30 mm${t.cfgPresetDefaultSuffix}`);
+      setText(this.settingsBackdropEl, '#gdgqr-lbl-width', t.cfgWidthLabel);
+      setText(this.settingsBackdropEl, '#gdgqr-lbl-height', t.cfgHeightLabel);
+      setText(this.settingsBackdropEl, '#gdgqr-lbl-dir', t.cfgDirectionLabel);
+      setText(this.settingsBackdropEl, '#gdgqr-cfg-dir option[value="top"]', t.cfgDirectionTop);
+      setText(this.settingsBackdropEl, '#gdgqr-cfg-dir option[value="left"]', t.cfgDirectionLeft);
+      setText(this.settingsBackdropEl, '#gdgqr-lbl-density', t.cfgDensityLabel);
+      setText(this.settingsBackdropEl, '#gdgqr-lbl-fontsize', t.cfgDefaultFontSizeLabel);
+      setText(this.settingsBackdropEl, '#gdgqr-hint-fontsize', t.cfgDefaultFontSizeHint);
+      setText(this.settingsBackdropEl, '#gdgqr-lbl-paper', t.cfgPaperLabel);
+      setText(this.settingsBackdropEl, `#gdgqr-cfg-paper option[value="${LabelType.WithGaps}"]`, t.cfgPaperWithGaps);
+      setText(this.settingsBackdropEl, `#gdgqr-cfg-paper option[value="${LabelType.Black}"]`, t.cfgPaperBlack);
+      setText(this.settingsBackdropEl, `#gdgqr-cfg-paper option[value="${LabelType.Transparent}"]`, t.cfgPaperTransparent);
+      setText(this.settingsBackdropEl, `#gdgqr-cfg-paper option[value="${LabelType.Continuous}"]`, t.cfgPaperContinuous);
+      setText(this.settingsBackdropEl, '#gdgqr-lbl-threshold', t.cfgThresholdLabel);
+      setText(this.settingsBackdropEl, '#gdgqr-lbl-autoprint', t.cfgAutoPrintLabel);
+      setText(this.settingsBackdropEl, '#gdgqr-lbl-dryrun', t.cfgDryRunLabel);
+      setText(this.settingsBackdropEl, '#gdgqr-cfg-reset', t.btnResetDefaults);
+      setText(this.settingsBackdropEl, '#gdgqr-cfg-cancel', t.btnCancel);
+      setText(this.settingsBackdropEl, '#gdgqr-cfg-save', t.btnSaveSettings);
+    }
+  }
+
   private populateSettingsForm(cfg: BadgePrinterConfig): void {
+    (this.settingsBackdropEl.querySelector('#gdgqr-cfg-locale') as HTMLSelectElement).value =
+      cfg.locale;
     (this.settingsBackdropEl.querySelector('#gdgqr-cfg-transport') as HTMLSelectElement).value =
       cfg.transport;
     (this.settingsBackdropEl.querySelector('#gdgqr-cfg-width') as HTMLInputElement).value = String(
@@ -815,6 +902,9 @@ export class CheckInDeskUi {
   }
 
   private saveSettingsFromForm(): void {
+    const locale = sanitizeLocale(
+      (this.settingsBackdropEl.querySelector('#gdgqr-cfg-locale') as HTMLSelectElement).value,
+    );
     const transport = (
       this.settingsBackdropEl.querySelector('#gdgqr-cfg-transport') as HTMLSelectElement
     ).value as PrinterTransport;
@@ -847,6 +937,7 @@ export class CheckInDeskUi {
     ).checked;
 
     this.configManager.update({
+      locale,
       transport,
       labelWidthMm,
       labelHeightMm,
@@ -876,13 +967,21 @@ export class CheckInDeskUi {
   }
 
   private syncConfigState(cfg: BadgePrinterConfig): void {
+    const t = getTranslations(cfg.locale);
+    this.applyTranslations(t);
+
     const dimBadge = this.overlayEl?.querySelector('#gdgqr-preview-dim-badge');
     if (dimBadge) {
-      dimBadge.textContent = `${cfg.labelWidthMm}×${cfg.labelHeightMm} mm · kierunek: ${cfg.printDirection} · gęstość: ${cfg.density}`;
+      dimBadge.textContent = t.previewDimBadge(
+        cfg.labelWidthMm,
+        cfg.labelHeightMm,
+        cfg.printDirection,
+        cfg.density,
+      );
     }
 
     if (this.dryRunBtn) {
-      this.dryRunBtn.textContent = cfg.dryRun ? '🧪 Dry-Run: WŁĄCZONY' : '🧪 Dry-Run: wył.';
+      this.dryRunBtn.textContent = cfg.dryRun ? t.btnDryRunOn : t.btnDryRunOff;
       this.dryRunBtn.classList.toggle('dryrun-on', cfg.dryRun);
     }
 
@@ -904,10 +1003,11 @@ export class CheckInDeskUi {
 
   private syncPrinterState(snap: PrinterSnapshot): void {
     const cfg = this.configManager.get();
+    const t = getTranslations(cfg.locale);
     const transportLabel = cfg.transport === 'bluetooth' ? 'BT' : 'USB';
 
     let dotClass = '';
-    let pillText = 'Drukarka niepołączona';
+    let pillText = t.printerDisconnected;
 
     if (snap.status === 'connected') {
       dotClass = 'connected';
@@ -915,14 +1015,13 @@ export class CheckInDeskUi {
       pillText = `${snap.deviceName ?? 'Niimbot B1'}${bat}`;
     } else if (snap.status === 'connecting') {
       dotClass = 'connecting';
-      pillText = `Łączenie (${transportLabel})…`;
+      pillText = t.printerConnecting(transportLabel);
     } else if (snap.status === 'printing') {
       dotClass = 'printing';
-      const pct = snap.printProgressPercent !== null ? ` ${snap.printProgressPercent}%` : '';
-      pillText = `Drukowanie${pct}…`;
+      pillText = t.printerPrinting(snap.printProgressPercent);
     } else if (snap.status === 'error') {
       dotClass = 'error';
-      pillText = `Błąd drukarki: ${snap.lastError ?? 'nieznany'}`;
+      pillText = t.printerError(snap.lastError ?? 'unknown');
     } else if (snap.lastError) {
       dotClass = 'error';
       pillText = snap.lastError;
@@ -937,11 +1036,11 @@ export class CheckInDeskUi {
     if (this.connectBtn) {
       this.connectBtn.disabled = snap.status === 'connecting' || snap.status === 'printing';
       if (isConnectedOrBusy) {
-        this.connectBtn.textContent = '🔌 Rozłącz drukarkę';
+        this.connectBtn.textContent = t.btnDisconnectPrinter;
         this.connectBtn.classList.remove('primary');
         this.connectBtn.classList.add('danger');
       } else {
-        this.connectBtn.textContent = `🔌 Połącz drukarkę (${transportLabel})`;
+        this.connectBtn.textContent = t.btnConnectPrinter(transportLabel);
         this.connectBtn.classList.add('primary');
         this.connectBtn.classList.remove('danger');
       }
@@ -949,11 +1048,11 @@ export class CheckInDeskUi {
 
     if (this.dockPrinterBtn) {
       if (cfg.dryRun && !isConnectedOrBusy) {
-        this.dockPrinterBtn.textContent = '🧪 B1: Dry-Run';
+        this.dockPrinterBtn.textContent = t.dockPrinterDryRun;
       } else if (isConnectedOrBusy) {
-        this.dockPrinterBtn.textContent = '🟢 B1 połączona';
+        this.dockPrinterBtn.textContent = t.dockPrinterConnected;
       } else {
-        this.dockPrinterBtn.textContent = `⚪ Połącz B1 (${transportLabel})`;
+        this.dockPrinterBtn.textContent = t.dockPrinterConnect(transportLabel);
       }
     }
 
@@ -962,9 +1061,9 @@ export class CheckInDeskUi {
       this.reprintBtn.disabled = !canReprint;
       if (snap.lastAttendee) {
         const who = formatAttendeeDisplayName(snap.lastAttendee);
-        this.reprintBtn.textContent = `🖨️ Drukuj ponownie (${who})`;
+        this.reprintBtn.textContent = t.btnReprintAttendee(who);
       } else {
-        this.reprintBtn.textContent = '🖨️ Drukuj ponownie';
+        this.reprintBtn.textContent = t.btnReprint;
       }
     }
 
@@ -982,6 +1081,7 @@ export class CheckInDeskUi {
     rendered: RenderedBadge,
     cfg: BadgePrinterConfig,
   ): void {
+    const t = getTranslations(cfg.locale);
     const { canvas, dimensions, fontSizePx, fontSizeMode, lines } = rendered;
     this.previewCanvasEl.width = canvas.width;
     this.previewCanvasEl.height = canvas.height;
@@ -993,18 +1093,25 @@ export class CheckInDeskUi {
     this.previewEmptyEl.style.display = 'none';
 
     const who = formatAttendeeDisplayName(attendee);
-    const modeLabel = fontSizeMode === 'auto' ? 'auto wg długości' : 'ręczny rozmiar';
-    this.previewMetaEl.textContent =
-      `Uczestnik: ${who} · Rozmiar: ${dimensions.widthMm}×${dimensions.heightMm} mm ` +
-      `(${dimensions.widthPx}×${dimensions.heightPx} px @ 203 DPI, głowica: ${dimensions.printheadColsPx} px) · ` +
-      `Czcionka: ${fontSizePx}px (${modeLabel}, ${lines.length} ${lines.length === 1 ? 'linia' : 'linie'})` +
-      (cfg.dryRun ? ' · [TRYB DRY-RUN]' : '');
+    this.previewMetaEl.textContent = t.previewMeta({
+      who,
+      widthMm: dimensions.widthMm,
+      heightMm: dimensions.heightMm,
+      widthPx: dimensions.widthPx,
+      heightPx: dimensions.heightPx,
+      printheadColsPx: dimensions.printheadColsPx,
+      fontSizePx,
+      fontSizeMode,
+      lineCount: lines.length,
+      dryRun: cfg.dryRun,
+    });
   }
 
   private async togglePrinterConnection(): Promise<void> {
+    const t = this.t();
     if (this.printer.isConnected()) {
       await this.printer.disconnect();
-      this.setStatus('🔌 Rozłączono drukarkę Niimbot B1.', 'info');
+      this.setStatus(t.statusPrinterDisconnected, 'info');
       return;
     }
 
@@ -1012,30 +1119,31 @@ export class CheckInDeskUi {
       const connected = await this.printer.connect(this.configManager.get().transport);
       if (connected) {
         const name = this.printer.getSnapshot().deviceName ?? 'Niimbot B1';
-        this.setStatus(`🟢 Połączono z drukarką: ${name}`, 'ok');
+        this.setStatus(t.statusPrinterConnected(name), 'ok');
         this.beep(980, 110);
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      this.setStatus(`❌ Nie udało się połączyć z drukarką: ${msg}`, 'err');
+      this.setStatus(t.statusPrinterConnectErr(msg), 'err');
       this.beep(220, 350);
     }
   }
 
   private async handleManualReprint(): Promise<void> {
     const cfg = this.configManager.getEffectiveConfig();
+    const t = getTranslations(cfg.locale);
     try {
       const res = await this.printer.reprintLast(cfg);
       const who = formatAttendeeDisplayName(res.attendee);
       if (res.mode === 'dry-run') {
-        this.setStatus(`🧪 [Dry-Run] Odświeżono podgląd etykiety: ${who}`, 'info');
+        this.setStatus(t.statusReprintDryRun(who), 'info');
       } else {
-        this.setStatus(`🖨️ Wydrukowano ponownie etykietę: ${who}`, 'ok');
+        this.setStatus(t.statusReprintOk(who), 'ok');
         this.beep(880, 120);
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      this.setStatus(`❌ Błąd ponownego wydruku: ${msg}`, 'err');
+      this.setStatus(t.statusReprintErr(msg), 'err');
       this.beep(220, 350);
     }
   }
@@ -1051,9 +1159,10 @@ export class CheckInDeskUi {
   private handleTestPreview(): void {
     const attendee = this.buildTestAttendee();
     const cfg = this.configManager.getEffectiveConfig();
+    const t = getTranslations(cfg.locale);
     this.printer.renderPreview(attendee, cfg);
     this.setStatus(
-      `🧪 Wygenerowano podgląd 1-bit (${cfg.labelWidthMm}×${cfg.labelHeightMm} mm): ${formatAttendeeDisplayName(attendee)}`,
+      t.statusTestPreview(cfg.labelWidthMm, cfg.labelHeightMm, formatAttendeeDisplayName(attendee)),
       'info',
     );
   }
@@ -1061,21 +1170,19 @@ export class CheckInDeskUi {
   private async handleTestPrint(): Promise<void> {
     const attendee = this.buildTestAttendee();
     const cfg = this.configManager.getEffectiveConfig();
+    const t = getTranslations(cfg.locale);
     try {
       const res = await this.printer.printAttendeeBadge(attendee, cfg);
       const who = formatAttendeeDisplayName(attendee);
       if (res.mode === 'dry-run') {
-        this.setStatus(
-          `🧪 [Tryb Dry-Run aktywny] Podgląd gotowy dla: ${who} (wyłącz Dry-Run, aby wysłać do drukarki)`,
-          'warn',
-        );
+        this.setStatus(t.statusTestPrintDryRun(who), 'warn');
       } else {
-        this.setStatus(`🖨️ Wydruk testowy zakończony: ${who}`, 'ok');
+        this.setStatus(t.statusTestPrintOk(who), 'ok');
         this.beep(880, 120);
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      this.setStatus(`❌ Błąd wydruku testowego: ${msg}`, 'err');
+      this.setStatus(t.statusTestPrintErr(msg), 'err');
       this.beep(220, 350);
     }
   }
@@ -1180,37 +1287,35 @@ export class CheckInDeskUi {
   }
 
   private presentScanOutcome(outcome: ScanOutcome): void {
+    const t = this.t();
     switch (outcome.status) {
       case 'ignored-empty':
       case 'cooldown':
         return;
 
       case 'not-found':
-        this.setStatus(`❌ Nie znaleziono biletu: ${outcome.code}`, 'err');
+        this.setStatus(t.outcomeNotFound(outcome.code), 'err');
         this.beep(220, 400);
         return;
 
       case 'wrong-event':
-        this.setStatus(`❌ Bilet na inny event (${outcome.wrongEventId})`, 'err');
+        this.setStatus(t.outcomeWrongEvent(outcome.wrongEventId), 'err');
         this.beep(220, 400);
         return;
 
       case 'already-checked-in':
-        this.setStatus(
-          `⚠️ ${outcome.displayName} — już odznaczony (brak duplikatu wydruku)`,
-          'warn',
-        );
+        this.setStatus(t.outcomeAlreadyCheckedIn(outcome.displayName), 'warn');
         this.beep(440, 300);
         return;
 
       case 'checkin-error':
-        this.setStatus(`❌ Błąd check-in: ${outcome.errorMessage}`, 'err');
+        this.setStatus(t.outcomeCheckInError(outcome.errorMessage), 'err');
         this.beep(220, 400);
         return;
 
       case 'checked-in-printed': {
         const ticket = outcome.attendee.ticketTitle ? ` · ${outcome.attendee.ticketTitle}` : '';
-        this.setStatus(`✅ ${outcome.displayName}${ticket} · 🖨️ Wydrukowano`, 'ok');
+        this.setStatus(t.outcomeCheckedInPrinted(outcome.displayName, ticket), 'ok');
         this.beep(880, 140);
         this.scheduleTimeout(() => this.beep(1320, 150), 120);
         return;
@@ -1218,7 +1323,7 @@ export class CheckInDeskUi {
 
       case 'checked-in-dry-run': {
         const ticket = outcome.attendee.ticketTitle ? ` · ${outcome.attendee.ticketTitle}` : '';
-        this.setStatus(`✅ ${outcome.displayName}${ticket} · 🧪 Podgląd Dry-Run`, 'ok');
+        this.setStatus(t.outcomeCheckedInDryRun(outcome.displayName, ticket), 'ok');
         this.beep(880, 140);
         this.scheduleTimeout(() => this.beep(1320, 150), 120);
         return;
@@ -1226,17 +1331,21 @@ export class CheckInDeskUi {
 
       case 'checked-in-print-skipped': {
         const ticket = outcome.attendee.ticketTitle ? ` · ${outcome.attendee.ticketTitle}` : '';
-        this.setStatus(`✅ ${outcome.displayName}${ticket} (auto-wydruk wyłączony)`, 'ok');
+        this.setStatus(t.outcomeCheckedInPrintSkipped(outcome.displayName, ticket), 'ok');
         this.beep(880, 140);
         this.scheduleTimeout(() => this.beep(1320, 150), 120);
         return;
       }
 
       case 'checked-in-print-error': {
-        const hint = outcome.isNotConnected
-          ? 'Połącz drukarkę B1 i kliknij „Drukuj ponownie”'
-          : `${outcome.errorMessage} — kliknij „Drukuj ponownie”`;
-        this.setStatus(`✅ Odznaczono: ${outcome.displayName} · ⚠️ Brak wydruku (${hint})`, 'warn');
+        this.setStatus(
+          t.outcomeCheckedInPrintError(
+            outcome.displayName,
+            outcome.isNotConnected,
+            outcome.errorMessage,
+          ),
+          'warn',
+        );
         this.beep(880, 120);
         this.scheduleTimeout(() => this.beep(440, 260), 150);
         return;
@@ -1279,9 +1388,10 @@ export class CheckInDeskUi {
     this.stream = null;
     this.videoEl.srcObject = null;
 
+    const t = this.t();
     this.overlayEl.style.display = 'flex';
     this.ensureAudio();
-    this.setStatus('Ładuję listę uczestników z Bevy…', 'info');
+    this.setStatus(t.statusLoadingAttendees, 'info');
 
     let acquiredStream: MediaStream | null = null;
     try {
@@ -1312,12 +1422,13 @@ export class CheckInDeskUi {
       }
 
       const cfg = this.configManager.get();
+      const readyT = getTranslations(cfg.locale);
       const printerHint = cfg.dryRun
-        ? ' · 🧪 Tryb Dry-Run'
+        ? readyT.hintDryRun
         : this.printer.isConnected()
-          ? ' · 🟢 Drukarka B1 gotowa'
-          : ' · ⚪ Pamiętaj połączyć drukarkę B1';
-      this.setStatus(`Gotowe — pokaż kod QR (${count} os.)${printerHint}`, 'info');
+          ? readyT.hintPrinterReady
+          : readyT.hintRememberPrinter;
+      this.setStatus(readyT.statusReady(count, printerHint), 'info');
 
       this.stopTimers();
       this.scanTimer = window.setInterval(() => void this.tick(), SCAN_EVERY_MS);

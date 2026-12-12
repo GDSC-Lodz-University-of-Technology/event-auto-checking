@@ -58,9 +58,13 @@ checkin-and-print-gdg/
    npm test
    ```
 
-3. **Build the production Tampermonkey userscript:**
+3. **Build the production Tampermonkey userscript (minified by default):**
    ```bash
    npm run build
+   ```
+   Or build an unminified, human-readable bundle (for auditing/debugging):
+   ```bash
+   npm run build:readable
    ```
    This compiles TypeScript and bundles `@mmote/niimbluelib` + `jsqr` into a single, self-contained file (no external CDN `@require` calls):
    ```text

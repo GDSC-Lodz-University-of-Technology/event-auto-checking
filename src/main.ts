@@ -1,5 +1,6 @@
 import { BevyApiClient, CheckInCoordinator, extractEventIdFromPath } from './checkin';
 import { ConfigManager } from './config';
+import { getTranslations } from './i18n';
 import { NiimbotPrinterController } from './printer';
 import { CheckInDeskUi } from './ui';
 
@@ -9,14 +10,15 @@ function registerMenuCommandsOnce(configManager: ConfigManager): void {
   if (typeof GM_registerMenuCommand !== 'function') {
     return;
   }
+  const t = getTranslations(configManager.get().locale);
   try {
-    GM_registerMenuCommand('📷 Otwórz skaner GDG Check-in', () => {
+    GM_registerMenuCommand(t.dockOpenScanner, () => {
       document.getElementById('gdgqr-open-btn')?.click();
     });
-    GM_registerMenuCommand('⚙️ Ustawienia drukarki Niimbot B1', () => {
+    GM_registerMenuCommand(t.settingsTitle, () => {
       document.getElementById('gdgqr-dock-settings')?.click();
     });
-    GM_registerMenuCommand('🧪 Przełącz tryb Dry-Run', () => {
+    GM_registerMenuCommand('🧪 Dry-Run (Toggle)', () => {
       const next = !configManager.get().dryRun;
       configManager.update({ dryRun: next });
     });

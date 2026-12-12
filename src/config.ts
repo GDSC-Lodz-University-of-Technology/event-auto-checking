@@ -1,4 +1,5 @@
 import { LabelType, type PrintDirection } from '@mmote/niimbluelib';
+import { sanitizeLocale, type Locale } from './i18n';
 
 export type PrinterTransport = 'serial' | 'bluetooth';
 
@@ -13,6 +14,8 @@ export const MIN_FONT_SIZE_PX = 14;
 export const MAX_FONT_SIZE_PX = 96;
 
 export interface BadgePrinterConfig {
+  /** UI language ('pl' or 'en'). */
+  locale: Locale;
   /** Connection transport: 'serial' (Web Serial USB, recommended for event desks) or 'bluetooth' fallback. */
   transport: PrinterTransport;
   /** Physical label width in millimeters (default: 50 mm). */
@@ -53,6 +56,7 @@ declare global {
 export const CONFIG_STORAGE_KEY = 'gdg_niimbot_b1_config_v1';
 
 export const DEFAULT_CONFIG: Readonly<BadgePrinterConfig> = Object.freeze({
+  locale: 'pl',
   transport: 'serial',
   labelWidthMm: 50,
   labelHeightMm: 30,
@@ -115,6 +119,7 @@ export function sanitizeConfig(
     : DEFAULT_CONFIG.labelType;
 
   return {
+    locale: sanitizeLocale(src.locale),
     transport,
     labelWidthMm: clampInt(src.labelWidthMm, 15, 100, DEFAULT_CONFIG.labelWidthMm),
     labelHeightMm: clampInt(src.labelHeightMm, 15, 100, DEFAULT_CONFIG.labelHeightMm),
